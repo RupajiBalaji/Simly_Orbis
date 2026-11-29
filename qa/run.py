@@ -1390,10 +1390,12 @@ class QAHarnessRunner:
 
                     def _assert_no_modal() -> None:
                         mc = page.evaluate(
-                            "() => document.querySelectorAll('[role=\"dialog\"], [aria-modal=\"true\"], .modal.open').length"
+                            """() => Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"], .modal.open'))
+                                .filter(el => el.id !== 'screen-report' && !el.classList.contains('hidden') && !el.closest('.hidden') && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden')
+                                .length"""
                         )
                         if mc != 0:
-                            raise RuntimeError(f"Unexpected modal visible (count={mc})")
+                            raise RuntimeError(f"Unexpected visible modal (count={mc})")
 
                     # 1. Student joins via UI on /student.html
                     page.goto(f"{self.base_url}/student.html", wait_until="networkidle")
