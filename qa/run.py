@@ -1450,7 +1450,7 @@ class QAHarnessRunner:
                         prog_len = page.evaluate("() => (window.state?.session?.protocol_progress || []).length")
                         if prog_len >= 13:
                             break
-                        confirm_btn = page.locator('#action-param-modal:not(.hidden) button:has-text("Confirm Action")')
+                        confirm_btn = page.locator('#action-param-modal button:has-text("Confirm Action")')
                         if confirm_btn.count() > 0 and confirm_btn.first.is_visible():
                             confirm_btn.first.click()
                             page.wait_for_timeout(500)
