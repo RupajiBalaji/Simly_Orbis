@@ -640,6 +640,8 @@ async def get_class_leaderboard(authorization: str | None = Header(default=None)
 
     best_by_student: dict[str, dict] = {}
     for s in subs:
+        if s.get("completed") is not True:
+            continue
         sid = s["student_id"]
         if sid not in opted_in_ids:
             continue

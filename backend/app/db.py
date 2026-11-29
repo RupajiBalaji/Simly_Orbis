@@ -383,8 +383,10 @@ async def list_lab_leaderboard(
     experiment_id: str | None = None,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """Return top scores for a laboratory experiment."""
-    filter_dict = {"experiment_id": experiment_id} if experiment_id else {}
+    """Return top scores for a laboratory experiment (completed runs only)."""
+    filter_dict: dict[str, Any] = {"completed": True}
+    if experiment_id:
+        filter_dict["experiment_id"] = experiment_id
     import pymongo  # noqa: PLC0415
     res = database["lab_reports"].find(
         filter_dict,
