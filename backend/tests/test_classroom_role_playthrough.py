@@ -58,11 +58,25 @@ def test_role_based_classroom_qa_playthrough(client):
         json={
             "experiment_id": "launch_bench",
             "nickname": "QA_Orbit_1",
-            "class_id": cls["class_id"],
-            "student_id": stu["student_id"],
             "assignment_id": asg["assignment_id"],
         },
+        headers=sh,
     ).json()
+    launch_steps = [
+        {"action": "choose_rocket", "target": "orbis_1"},
+        {"action": "declare_payload", "target": "comm_sat_500kg", "params": {"payload_kg": 500.0}},
+        {"action": "fuel_rocket", "target": "nominal_fuel"},
+        {"action": "run_checklist", "target": "flight_computer"},
+        {"action": "clear_range", "target": "range_control"},
+        {"action": "launch", "target": "pad_39a", "params": {"target_alt_km": 200.0}},
+        {"action": "coast", "target": "parking_orbit"},
+        {"action": "burn_transfer", "target": "hohmann_geo"},
+        {"action": "circularize", "target": "circularize_geo"},
+        {"action": "debrief", "target": "tracking_station"},
+        {"action": "submit_report", "target": "session_report"},
+    ]
+    for step in launch_steps:
+        client.post(f"/api/lab/sessions/{lab_sess['session_id']}/actions", json=step)
     client.post(f"/api/lab/sessions/{lab_sess['session_id']}/finish")
     sub = client.post(
         f"/api/classroom/student/assignments/{asg['assignment_id']}/submit",

@@ -67,29 +67,40 @@ def test_end_to_end_teacher_assignment_and_student_run(client):
     assert len(a_asgs.json()["assignments"]) == 1
     assert a_asgs.json()["assignments"][0]["parameter_presets"]["dose_mg"] == 500
 
-    # 4. Both run and finish real lab sessions, then submit
+    # 4. Both run full pk_ward protocol, finish, and submit
+    pk_steps = [
+        {"action": "wear_ppe", "target": "all"},
+        {"action": "tare_balance"},
+        {"action": "weigh", "params": {"dose_mg": 500.0}},
+        {"action": "dissolve", "params": {"volume_ml": 50.0}},
+        {"action": "label", "target": "dosing_cup", "params": {"text": "Paracetamol 500mg"}},
+        {"action": "administer_oral"},
+        {"action": "advance_time", "params": {"hours": 1.2}},
+        {"action": "label", "target": "tube_1", "params": {"text": "Pt t=1.2h"}},
+        {"action": "draw_blood", "target": "tube_1"},
+        {"action": "run_assay", "target": "tube_1"},
+        {"action": "dispose_waste", "target": "biohazard_bin", "params": {"item": "blood_tube_1"}},
+        {"action": "remove_ppe", "target": "all"},
+        {"action": "wash_hands"},
+        {"action": "submit_report"},
+    ]
+
     sess_a = client.post(
         "/api/lab/sessions",
-        json={
-            "experiment_id": "pk_ward",
-            "nickname": "Alice_Rx",
-            "class_id": class_id,
-            "student_id": alice_join.json()["student_id"],
-            "assignment_id": asg_id,
-        },
+        json={"experiment_id": "pk_ward", "nickname": "Alice_Rx", "assignment_id": asg_id},
+        headers=a_headers,
     ).json()
+    for step in pk_steps:
+        client.post(f"/api/lab/sessions/{sess_a['session_id']}/actions", json=step)
     client.post(f"/api/lab/sessions/{sess_a['session_id']}/finish")
 
     sess_b = client.post(
         "/api/lab/sessions",
-        json={
-            "experiment_id": "pk_ward",
-            "nickname": "Bob_Rx",
-            "class_id": class_id,
-            "student_id": bob_join.json()["student_id"],
-            "assignment_id": asg_id,
-        },
+        json={"experiment_id": "pk_ward", "nickname": "Bob_Rx", "assignment_id": asg_id},
+        headers=b_headers,
     ).json()
+    for step in pk_steps:
+        client.post(f"/api/lab/sessions/{sess_b['session_id']}/actions", json=step)
     client.post(f"/api/lab/sessions/{sess_b['session_id']}/finish")
 
     s_alice = client.post(
