@@ -122,6 +122,7 @@
         decision,
         verified_by: `${name}:${date}`,
         retrieved_on: date,
+        source: r.source_url_or_doi || r.source_citation || '',
         comment,
       });
       if (idx < rows.length - 1) idx += 1;
@@ -148,9 +149,9 @@
     };
     document.getElementById('dl-csv-btn').onclick = () => {
       const esc = (s) => '"' + String(s ?? '').replace(/"/g, '""') + '"';
-      const lines = ['id,file,decision,verified_by,retrieved_on,comment'];
+      const lines = ['id,file,decision,verified_by,retrieved_on,source,comment'];
       for (const d of decisions.values()) {
-        lines.push([d.id, d.file, d.decision, d.verified_by, d.retrieved_on, d.comment].map(esc).join(','));
+        lines.push([d.id, d.file, d.decision, d.verified_by, d.retrieved_on, d.source, d.comment].map(esc).join(','));
       }
       downloadBlob('verification_worksheet.csv', lines.join('\n'), 'text/csv');
     };
