@@ -1357,9 +1357,9 @@ class QAHarnessRunner:
                     print(f"  [QA WARNING] Failed to build tier composite: {e}")
 
                 # ==============================================================
-                # 5c. STUDENT JOIN -> PLAY -> SUBMIT PROOF (F6)
+                # 5c. REAL-UI STUDENT JOIN -> PLAY -> SUBMIT PROOF (G4)
                 # ==============================================================
-                print("\n[QA] --- Step 5c: Student Join -> Play -> Submit Proof ---")
+                print("\n[QA] --- Step 5c: Real-UI Student Join -> Play -> Submit Proof ---")
                 try:
                     import urllib.request as _urlreq
                     inv_tok = self.qa_invite_file.read_text(encoding="utf-8").strip() if self.qa_invite_file.exists() else ""
@@ -1375,6 +1375,7 @@ class QAHarnessRunner:
                         with _urlreq.urlopen(req, timeout=10) as resp:
                             return json.loads(resp.read().decode("utf-8"))
 
+                    # Teacher / class / assignment setup (API setup only)
                     t_redeem = _api_json("POST", "/api/classroom/teacher/redeem", {"invite_token": inv_tok})
                     t_tok = t_redeem["session_token"]
                     cls_res = _api_json("POST", "/api/classroom/classes", {"name": "QA Classroom"}, token=t_tok)
@@ -1385,66 +1386,103 @@ class QAHarnessRunner:
                         token=t_tok,
                     )
                     join_code = cls_res["join_code"]
-                    asg_id = asg_res["assignment_id"]
+                    class_id = cls_res["class_id"]
 
+                    def _assert_no_modal() -> None:
+                        mc = page.evaluate(
+                            "() => document.querySelectorAll('[role=\"dialog\"], [aria-modal=\"true\"], .modal.open').length"
+                        )
+                        if mc != 0:
+                            raise RuntimeError(f"Unexpected modal visible (count={mc})")
+
+                    # 1. Student joins via UI on /student.html
                     page.goto(f"{self.base_url}/student.html", wait_until="networkidle")
+                    page.evaluate("() => localStorage.setItem('orbis_onboarding_completed', 'true')")
                     page.fill("#join-code", join_code)
-                    page.fill("#nickname", "QA_Student_1")
+                    page.fill("#nickname", "QA_Student_UI")
                     page.click("#join-btn")
                     page.wait_for_selector("#student-body", state="visible", timeout=10000)
                     page.wait_for_timeout(400)
-
-                    # Assert no modal covering viewport
-                    modal_count = page.evaluate(
-                        "() => document.querySelectorAll('[role=\"dialog\"], [aria-modal=\"true\"], .modal.open').length"
-                    )
-                    if modal_count != 0:
-                        raise RuntimeError(f"Unexpected modal on /student.html (count={modal_count})")
+                    _assert_no_modal()
 
                     cp4_path = self.out_dir / "cp4_student_join.png"
                     page.screenshot(path=str(cp4_path))
                     self.register_custom_checkpoint("cp4_student_join", cp4_path)
 
-                    stu_tok = page.evaluate("() => sessionStorage.getItem('orbis_student_token')")
-                    lab_sess = _api_json(
-                        "POST",
-                        "/api/lab/sessions",
-                        {"experiment_id": "pk_ward", "nickname": "QA_Student_1", "assignment_id": asg_id},
-                        token=stu_tok,
+                    # 2. Negative UI check: click Start -> finish early -> incomplete message, 0 submissions
+                    page.click(".btn-start-assignment")
+                    page.wait_for_function(
+                        "() => Boolean(window.state && window.state.session && window.state.session.session_id)",
+                        timeout=15000,
                     )
-                    sid = lab_sess["session_id"]
-                    pk_steps = [
-                        {"action": "wear_ppe", "target": "all"},
-                        {"action": "tare_balance"},
-                        {"action": "weigh", "params": {"dose_mg": 500.0}},
-                        {"action": "dissolve", "params": {"volume_ml": 50.0}},
-                        {"action": "label", "target": "dosing_cup", "params": {"text": "Paracetamol 500mg"}},
-                        {"action": "administer_oral"},
-                        {"action": "advance_time", "params": {"hours": 1.2}},
-                        {"action": "label", "target": "tube_1", "params": {"text": "Pt t=1.2h"}},
-                        {"action": "draw_blood", "target": "tube_1"},
-                        {"action": "run_assay", "target": "tube_1"},
-                        {"action": "dispose_waste", "target": "biohazard_bin", "params": {"item": "blood_tube_1"}},
-                        {"action": "remove_ppe", "target": "all"},
-                        {"action": "wash_hands"},
-                        {"action": "submit_report"},
-                    ]
-                    for step in pk_steps:
-                        _api_json("POST", f"/api/lab/sessions/{sid}/actions", step, token=stu_tok)
-                    _api_json("POST", f"/api/lab/sessions/{sid}/finish", {}, token=stu_tok)
+                    page.wait_for_selector("#btn-finish-experiment", state="visible", timeout=10000)
+                    page.click("#btn-finish-experiment")
+                    page.wait_for_selector("#screen-report:not(.hidden)", timeout=10000)
+                    page.wait_for_timeout(500)
+                    early_status = page.inner_text("#class-submit-status")
+                    if "Finish all steps first" not in early_status:
+                        raise RuntimeError(f"Expected 'Finish all steps first' on early finish, got: {early_status!r}")
+                    if page.locator("#btn-submit-to-class").count() != 0:
+                        raise RuntimeError("#btn-submit-to-class should not be present on incomplete report")
+                    subs_before = _api_json("GET", f"/api/classroom/classes/{class_id}/submissions", token=t_tok)
+                    if len(subs_before.get("submissions", [])) != 0:
+                        raise RuntimeError("Early finish unexpectedly created a submission row")
+                    _assert_no_modal()
+                    cp6_path = self.out_dir / "cp6_student_early_finish.png"
+                    page.screenshot(path=str(cp6_path))
+                    self.register_custom_checkpoint("cp6_student_early_finish", cp6_path)
 
-                    # Fill finished session ID in student UI and submit
-                    page.fill('#assignments-list input[type="text"]', sid)
-                    page.click('#assignments-list button')
+                    # 3. Full UI flow: return to /student.html, click Start, complete pk_ward via primary action button
+                    page.goto(f"{self.base_url}/student.html", wait_until="networkidle")
+                    page.wait_for_selector(".btn-start-assignment", state="visible", timeout=10000)
+                    page.click(".btn-start-assignment")
+                    page.wait_for_function(
+                        "() => Boolean(window.state && window.state.session && window.state.session.session_id)",
+                        timeout=15000,
+                    )
+                    page.wait_for_timeout(500)
+
+                    for _ in range(25):
+                        if page.is_visible("#screen-report:not(.hidden)"):
+                            break
+                        prog_len = page.evaluate("() => (window.state?.session?.protocol_progress || []).length")
+                        if prog_len >= 13:
+                            break
+                        if page.is_visible("#task-btn-primary"):
+                            page.click("#task-btn-primary")
+                            page.wait_for_timeout(450)
+                        else:
+                            page.wait_for_timeout(300)
+
+                    # If report not already open from final primary button click, click Finish
+                    if not page.is_visible("#screen-report:not(.hidden)"):
+                        page.click("#btn-finish-experiment")
+                        page.wait_for_selector("#screen-report:not(.hidden)", timeout=10000)
+
+                    page.wait_for_selector("#btn-submit-to-class", state="visible", timeout=10000)
+                    page.click("#btn-submit-to-class")
+                    page.wait_for_function(
+                        "() => (document.getElementById('class-submit-status')?.textContent || '').includes('Submitted!')",
+                        timeout=10000,
+                    )
+                    page.wait_for_timeout(300)
+                    _assert_no_modal()
+                    cp5_path = self.out_dir / "cp5_student_submit_report.png"
+                    page.screenshot(path=str(cp5_path))
+                    self.register_custom_checkpoint("cp5_student_submit_report", cp5_path)
+
+                    # 4. Navigate via report link to /student.html and verify server score in My Results
+                    page.click('#class-submit-status a[href="/student.html"]')
                     page.wait_for_function(
                         "() => document.querySelectorAll('#results-body tr').length >= 1",
                         timeout=10000,
                     )
                     page.wait_for_timeout(300)
-                    cp5_path = self.out_dir / "cp5_student_submit.png"
-                    page.screenshot(path=str(cp5_path))
-                    self.register_custom_checkpoint("cp5_student_submit", cp5_path)
-                    print("  [QA] Student join -> play -> submit proof captured (cp4, cp5).")
+                    _assert_no_modal()
+                    cp7_path = self.out_dir / "cp7_student_results.png"
+                    page.screenshot(path=str(cp7_path))
+                    self.register_custom_checkpoint("cp7_student_results", cp7_path)
+                    print("  [QA] Real-UI Student join -> play -> submit proof captured (cp4, cp5, cp6, cp7).")
                 except Exception as e:
                     self.failure_reasons.append(f"Student join->play->submit proof failed: {e}")
 
