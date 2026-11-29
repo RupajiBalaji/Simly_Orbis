@@ -54,6 +54,7 @@ class AssignmentRecord(BaseModel):
     parameter_presets: dict[str, Any] = Field(default_factory=dict)
     due_date: str | None = None
     graded: bool = False
+    allow_incomplete: bool = False
     created_at: str = Field(default_factory=utc_now_iso)
 
 
@@ -68,6 +69,7 @@ class SubmissionRecord(BaseModel):
     grade: str
     violations: list[str] = Field(default_factory=list)
     time_seconds: float = 0.0
+    completed: bool = True
     submitted_at: str = Field(default_factory=utc_now_iso)
 
 

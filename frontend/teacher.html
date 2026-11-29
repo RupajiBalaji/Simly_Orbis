@@ -151,7 +151,7 @@
           tr.innerHTML = '<td></td><td></td><td></td><td></td><td></td><td></td>';
           tr.children[0].textContent = row.nickname;
           tr.children[1].textContent = row.assignment_id;
-          tr.children[2].textContent = row.grade;
+          tr.children[2].textContent = row.grade + (row.completed === false ? ' (Incomplete)' : '');
           tr.children[3].textContent = row.score;
           tr.children[4].textContent = (row.violations || []).join(', ');
           tr.children[5].textContent = row.time_seconds;

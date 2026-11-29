@@ -306,6 +306,7 @@ async def get_class_submissions(class_id: str, authorization: str | None = Heade
             "score": s.get("score", 0),
             "violations": list(s.get("violations", [])),
             "time_seconds": s.get("time_seconds", 0.0),
+            "completed": bool(s.get("completed", True)),
             "submitted_at": s.get("submitted_at"),
         }
         for s in subs
@@ -435,6 +436,7 @@ class CreateAssignmentRequest(BaseModel):
     parameter_presets: dict = Field(default_factory=dict)
     due_date: str | None = None
     graded: bool = False
+    allow_incomplete: bool = False
 
 
 class SubmitAssignmentRequest(BaseModel):
@@ -473,6 +475,7 @@ async def create_assignment(
         parameter_presets=payload.parameter_presets,
         due_date=payload.due_date,
         graded=payload.graded,
+        allow_incomplete=payload.allow_incomplete,
         created_at=utc_now_iso(),
     )
     await db_mod.database["assignments"].insert_one(rec.model_dump())
@@ -529,18 +532,35 @@ async def submit_student_assignment(
             detail="Lab session report not found. Finish the experiment first.",
         )
 
-    # Validate that this report belongs to this student's class
+    # Validate that this report is linked to this student, class, and assignment
     report_student_id = report.get("student_id")
     report_class_id = report.get("class_id")
-    if report_student_id and report_student_id != sess["student_id"]:
+    if not report_student_id or not report_class_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Anonymous or unlinked lab sessions cannot be submitted to an assignment.",
+        )
+    if report_student_id != sess["student_id"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This session does not belong to you.",
         )
-    if report_class_id and report_class_id != sess["class_id"]:
+    if report_class_id != sess["class_id"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This session belongs to a different class.",
+        )
+    if report.get("assignment_id") != assignment_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This session is not linked to this assignment.",
+        )
+
+    is_completed = bool(report.get("completed", False))
+    if not is_completed and not asg.get("allow_incomplete", False):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Experiment protocol is incomplete. Complete all steps before submitting.",
         )
 
     # Validate that the experiment matches the assignment
@@ -573,6 +593,7 @@ async def submit_student_assignment(
         grade=str(report.get("grade", "F")),
         violations=[str(v.get("rule_id", v)) if isinstance(v, dict) else str(v) for v in report.get("violations", [])],
         time_seconds=float(report.get("time_seconds", 0.0)),
+        completed=is_completed,
         submitted_at=utc_now_iso(),
     )
     await db_mod.database["submissions"].insert_one(rec.model_dump())
