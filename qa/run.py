@@ -111,9 +111,18 @@ class QAHarnessRunner:
 
         server_log_path = self.out_dir / "server.log"
         self.server_log_file = open(server_log_path, "w", encoding="utf-8")
+        self.qa_invite_file = self.out_dir / ".qa_invite.txt"
+        self.qa_invite_file.unlink(missing_ok=True)
 
         self.server_proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(self.port), "--host", "127.0.0.1"],
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--serve-qa-port",
+                str(self.port),
+                "--invite-file",
+                str(self.qa_invite_file),
+            ],
             cwd=str(self.backend_dir),
             env=env,
             stdout=self.server_log_file,
@@ -1347,6 +1356,98 @@ class QAHarnessRunner:
                 except Exception as e:
                     print(f"  [QA WARNING] Failed to build tier composite: {e}")
 
+                # ==============================================================
+                # 5c. STUDENT JOIN -> PLAY -> SUBMIT PROOF (F6)
+                # ==============================================================
+                print("\n[QA] --- Step 5c: Student Join -> Play -> Submit Proof ---")
+                try:
+                    import urllib.request as _urlreq
+                    inv_tok = self.qa_invite_file.read_text(encoding="utf-8").strip() if self.qa_invite_file.exists() else ""
+                    if not inv_tok:
+                        raise RuntimeError("QA teacher invite token file missing.")
+
+                    def _api_json(method: str, path: str, body: dict | None = None, token: str | None = None) -> dict:
+                        data_bytes = json.dumps(body).encode("utf-8") if body is not None else None
+                        req = _urlreq.Request(f"{self.base_url}{path}", data=data_bytes, method=method)
+                        req.add_header("Content-Type", "application/json")
+                        if token:
+                            req.add_header("Authorization", f"Bearer {token}")
+                        with _urlreq.urlopen(req, timeout=10) as resp:
+                            return json.loads(resp.read().decode("utf-8"))
+
+                    t_redeem = _api_json("POST", "/api/classroom/teacher/redeem", {"invite_token": inv_tok})
+                    t_tok = t_redeem["session_token"]
+                    cls_res = _api_json("POST", "/api/classroom/classes", {"name": "QA Classroom"}, token=t_tok)
+                    asg_res = _api_json(
+                        "POST",
+                        f"/api/classroom/classes/{cls_res['class_id']}/assignments",
+                        {"experiment_id": "pk_ward", "title": "QA PK Ward", "graded": True},
+                        token=t_tok,
+                    )
+                    join_code = cls_res["join_code"]
+                    asg_id = asg_res["assignment_id"]
+
+                    page.goto(f"{self.base_url}/student.html", wait_until="networkidle")
+                    page.fill("#join-code", join_code)
+                    page.fill("#nickname", "QA_Student_1")
+                    page.click("#join-btn")
+                    page.wait_for_selector("#student-body", state="visible", timeout=10000)
+                    page.wait_for_timeout(400)
+
+                    # Assert no modal covering viewport
+                    modal_count = page.evaluate(
+                        "() => document.querySelectorAll('[role=\"dialog\"], [aria-modal=\"true\"], .modal.open').length"
+                    )
+                    if modal_count != 0:
+                        raise RuntimeError(f"Unexpected modal on /student.html (count={modal_count})")
+
+                    cp4_path = self.out_dir / "cp4_student_join.png"
+                    page.screenshot(path=str(cp4_path))
+                    self.register_custom_checkpoint("cp4_student_join", cp4_path)
+
+                    stu_tok = page.evaluate("() => sessionStorage.getItem('orbis_student_token')")
+                    lab_sess = _api_json(
+                        "POST",
+                        "/api/lab/sessions",
+                        {"experiment_id": "pk_ward", "nickname": "QA_Student_1", "assignment_id": asg_id},
+                        token=stu_tok,
+                    )
+                    sid = lab_sess["session_id"]
+                    pk_steps = [
+                        {"action": "wear_ppe", "target": "all"},
+                        {"action": "tare_balance"},
+                        {"action": "weigh", "params": {"dose_mg": 500.0}},
+                        {"action": "dissolve", "params": {"volume_ml": 50.0}},
+                        {"action": "label", "target": "dosing_cup", "params": {"text": "Paracetamol 500mg"}},
+                        {"action": "administer_oral"},
+                        {"action": "advance_time", "params": {"hours": 1.2}},
+                        {"action": "label", "target": "tube_1", "params": {"text": "Pt t=1.2h"}},
+                        {"action": "draw_blood", "target": "tube_1"},
+                        {"action": "run_assay", "target": "tube_1"},
+                        {"action": "dispose_waste", "target": "biohazard_bin", "params": {"item": "blood_tube_1"}},
+                        {"action": "remove_ppe", "target": "all"},
+                        {"action": "wash_hands"},
+                        {"action": "submit_report"},
+                    ]
+                    for step in pk_steps:
+                        _api_json("POST", f"/api/lab/sessions/{sid}/actions", step, token=stu_tok)
+                    _api_json("POST", f"/api/lab/sessions/{sid}/finish", {}, token=stu_tok)
+
+                    # Fill finished session ID in student UI and submit
+                    page.fill('#assignments-list input[type="text"]', sid)
+                    page.click('#assignments-list button')
+                    page.wait_for_function(
+                        "() => document.querySelectorAll('#results-body tr').length >= 1",
+                        timeout=10000,
+                    )
+                    page.wait_for_timeout(300)
+                    cp5_path = self.out_dir / "cp5_student_submit.png"
+                    page.screenshot(path=str(cp5_path))
+                    self.register_custom_checkpoint("cp5_student_submit", cp5_path)
+                    print("  [QA] Student join -> play -> submit proof captured (cp4, cp5).")
+                except Exception as e:
+                    self.failure_reasons.append(f"Student join->play->submit proof failed: {e}")
+
                 # Save video path before closing
                 video_obj = page.video
                 context.close()
@@ -1573,6 +1674,31 @@ class QAHarnessRunner:
         print(f"\n[QA] Reports generated successfully at {self.out_dir}")
 
 
+def _serve_qa_with_seed(port: int, invite_file: str) -> None:
+    """Internal helper mode: boot uvicorn and write a single-use teacher invite token."""
+    from contextlib import asynccontextmanager
+    import uvicorn
+    from app import db as db_mod
+    from app.classroom.teachers import create_teacher_invite
+    from app.main import app
+
+    orig_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def seeded_lifespan(a):
+        async with orig_lifespan(a):
+            inv = await create_teacher_invite(
+                db_mod.database,
+                email="qa_teacher@orbis.local",
+                display_name="QA Teacher",
+            )
+            Path(invite_file).write_text(inv["invite_token"], encoding="utf-8")
+            yield
+
+    app.router.lifespan_context = seeded_lifespan
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Simly Orbis QA Playwright Harness")
     parser.add_argument("--port", type=int, default=None, help="Specific port to run backend on")
@@ -1580,7 +1706,13 @@ def main() -> int:
     parser.add_argument("--headful", action="store_true", help="Launch visible headful browser")
     parser.add_argument("--spec-runtime", dest="spec_runtime", action="store_true", default=None, help="Run backend with SPEC_RUNTIME=true")
     parser.add_argument("--legacy", dest="spec_runtime", action="store_false", help="Run backend with SPEC_RUNTIME=false (legacy engine)")
+    parser.add_argument("--serve-qa-port", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--invite-file", default="", help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.serve_qa_port:
+        _serve_qa_with_seed(args.serve_qa_port, args.invite_file)
+        return 0
 
     runner = QAHarnessRunner(port=args.port, is_ci=args.ci, headless=not args.headful, spec_runtime=args.spec_runtime)
     summary = runner.run()
