@@ -1444,15 +1444,19 @@ class QAHarnessRunner:
                     )
                     page.wait_for_timeout(500)
 
-                    for _ in range(40):
+                    for _ in range(70):
                         if page.is_visible("#screen-report:not(.hidden)"):
                             break
                         prog_len = page.evaluate("() => (window.state?.session?.protocol_progress || []).length")
                         if prog_len >= 13:
                             break
-                        if page.is_visible("#task-btn-primary"):
+                        confirm_btn = page.locator('#action-param-modal:not(.hidden) button:has-text("Confirm Action")')
+                        if confirm_btn.count() > 0 and confirm_btn.first.is_visible():
+                            confirm_btn.first.click()
+                            page.wait_for_timeout(500)
+                        elif page.is_visible("#task-btn-primary:enabled"):
                             page.click("#task-btn-primary")
-                            page.wait_for_timeout(850)
+                            page.wait_for_timeout(600)
                         else:
                             page.wait_for_timeout(400)
 
