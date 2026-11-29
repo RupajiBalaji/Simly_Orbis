@@ -227,8 +227,9 @@ function setupRouter() {
     },
     lab: async (params) => {
       const expId = params.exp || 'pk_ward';
+      const assignmentId = params.assignment || null;
       updateBreadcrumb(`Laboratory (${expId})`);
-      await startExperimentSession(expId, localStorage.getItem('orbis_nickname') || 'Researcher');
+      await startExperimentSession(expId, localStorage.getItem('orbis_nickname') || 'Researcher', assignmentId);
     },
     report: (params) => {
       showScreen('screen-report');
@@ -1015,7 +1016,7 @@ async function openExperimentBrief(experimentId) {
   }
 }
 
-async function startExperimentSession(experimentId, nickname = 'Researcher') {
+async function startExperimentSession(experimentId, nickname = 'Researcher', assignmentId = null) {
   const briefScreen = document.getElementById('screen-brief');
   showScreen('lab-hud');
   toast.clear();
@@ -1039,8 +1040,14 @@ async function startExperimentSession(experimentId, nickname = 'Researcher') {
       sceneManager.cameraRig.recenter(true);
     }
 
-    // 2. Create stateful session on backend
-    const session = await api.createSession(experimentId, nickname);
+    // 2. Create stateful session on backend (linked only when launched from an assignment)
+    const session = await api.createSession(experimentId, nickname, assignmentId ? { assignmentId } : {});
+    if (assignmentId) {
+      sessionStorage.setItem('orbis_last_session_id', session.session_id);
+      state.currentAssignmentId = assignmentId;
+    } else {
+      state.currentAssignmentId = null;
+    }
     state.setSession(session);
     characterController.updatePPE(session.ppe);
     if (session.apparatus_state) {

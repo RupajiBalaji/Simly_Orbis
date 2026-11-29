@@ -77,6 +77,30 @@
           span.textContent = item.title + ' [' + (item.graded ? 'Graded' : 'Practice') + '] — ' + item.experiment_id + (item.due_date ? ' (Due: ' + item.due_date + ')' : '');
           div.appendChild(span);
 
+          const startBtn = document.createElement('button');
+          startBtn.type = 'button';
+          startBtn.className = 'btn-start-assignment';
+          startBtn.textContent = 'Start';
+          startBtn.onclick = () => {
+            window.location.href = '/index.html#/lab?exp=' + encodeURIComponent(item.experiment_id) + '&assignment=' + encodeURIComponent(item.assignment_id);
+          };
+          div.appendChild(startBtn);
+
+          const advDetails = document.createElement('details');
+          advDetails.style.marginLeft = '8px';
+          const advSummary = document.createElement('summary');
+          advSummary.textContent = 'Advanced';
+          advSummary.style.cursor = 'pointer';
+          advSummary.style.fontSize = '12px';
+          advSummary.style.color = '#94a3b8';
+          advDetails.appendChild(advSummary);
+
+          const advRow = document.createElement('div');
+          advRow.style.display = 'flex';
+          advRow.style.gap = '6px';
+          advRow.style.alignItems = 'center';
+          advRow.style.marginTop = '6px';
+
           const sessInput = document.createElement('input');
           sessInput.type = 'text';
           sessInput.placeholder = 'Finished Session ID';
@@ -97,11 +121,6 @@
               statusSpan.textContent = 'Enter a finished Lab Session ID first.';
               return;
             }
-            const sr = await fetch('/api/lab/sessions/' + encodeURIComponent(sid));
-            if (!sr.ok) {
-              statusSpan.textContent = 'Session not found.';
-              return;
-            }
             const subRes = await fetch('/api/classroom/student/assignments/' + encodeURIComponent(item.assignment_id) + '/submit', {
               method: 'POST',
               headers: hdrs(),
@@ -116,9 +135,11 @@
             await loadStudentData();
           };
 
-          div.appendChild(sessInput);
-          div.appendChild(submitBtn);
-          div.appendChild(statusSpan);
+          advRow.appendChild(sessInput);
+          advRow.appendChild(submitBtn);
+          advRow.appendChild(statusSpan);
+          advDetails.appendChild(advRow);
+          div.appendChild(advDetails);
           box.appendChild(div);
         }
       }
@@ -169,6 +190,7 @@
       const d = await r.json();
       studentToken = d.student_token;
       sessionStorage.setItem('orbis_student_token', studentToken);
+      localStorage.setItem('orbis_nickname', d.nickname);
       document.getElementById('join-msg').textContent = 'Joined ' + d.class_name + ' as ' + d.nickname;
       document.getElementById('student-body').style.display = 'block';
       await loadStudentData();

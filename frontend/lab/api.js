@@ -35,11 +35,54 @@ export const api = {
     return await request(`/api/lab/experiments/${encodeURIComponent(experimentId)}`);
   },
 
-  async createSession(experimentId, nickname = 'Researcher') {
+  async createSession(experimentId, nickname = 'Researcher', options = {}) {
+    const payload = { experiment_id: experimentId, nickname };
+    const headers = {};
+    if (options && options.assignmentId) {
+      const studentToken = sessionStorage.getItem('orbis_student_token') || '';
+      if (studentToken) {
+        headers['Authorization'] = `Bearer ${studentToken}`;
+      }
+      payload.assignment_id = options.assignmentId;
+    }
     return await request('/api/lab/sessions', {
       method: 'POST',
-      body: JSON.stringify({ experiment_id: experimentId, nickname }),
+      headers,
+      body: JSON.stringify(payload),
     });
+  },
+
+  async submitAssignment(assignmentId, sessionId) {
+    const studentToken = sessionStorage.getItem('orbis_student_token') || '';
+    const res = await fetch(`/api/classroom/student/assignments/${encodeURIComponent(assignmentId)}/submit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(studentToken ? { Authorization: `Bearer ${studentToken}` } : {}),
+      },
+      body: JSON.stringify({ session_id: sessionId }),
+    });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errJson = await res.json();
+        detail = errJson.detail || '';
+      } catch (_) {}
+      if (res.status === 401) {
+        throw new Error('Your student session has expired. Please rejoin your class from Student Class View.');
+      }
+      if (res.status === 403) {
+        throw new Error(detail || 'You are not allowed to submit this session to that assignment.');
+      }
+      if (res.status === 409) {
+        throw new Error('This session has already been submitted.');
+      }
+      if (res.status === 422) {
+        throw new Error(detail || 'Finish all steps first before submitting.');
+      }
+      throw new Error(detail || `Submission failed (${res.status}).`);
+    }
+    return await res.json();
   },
 
   async getSession(sessionId) {
