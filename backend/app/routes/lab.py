@@ -15,11 +15,12 @@ import time
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 import httpx
 from pydantic import BaseModel, Field
 
 from app import db as _db
+from app.classroom.teachers import verify_student_session
 from app.config import settings
 from app.chem.titration_curve import build_titration_curve
 from app.lab.engine import apply_action, create_session, get_available_actions
@@ -121,23 +122,67 @@ async def get_experiment_by_id(experiment_id: str) -> dict[str, Any]:
 # Session Lifecycle
 # ---------------------------------------------------------------------------
 
+def _extract_bearer_token(authorization: str | None) -> str:
+    if not authorization:
+        return ""
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        return parts[1].strip()
+    return ""
+
+
 @router.post("/sessions", summary="Start a new lab session", status_code=201)
-async def start_session(body: CreateSessionRequest) -> dict[str, Any]:
+async def start_session(
+    body: CreateSessionRequest,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Initialize a stateful lab session and persist to database."""
     try:
         get_experiment(body.experiment_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=f"Experiment '{body.experiment_id}' not found.") from exc
 
+    linked_class_id: str | None = None
+    linked_student_id: str | None = None
+    linked_assignment_id: str | None = None
+
+    has_linkage = any(
+        bool(v and str(v).strip())
+        for v in (body.class_id, body.student_id, body.assignment_id)
+    )
+    if has_linkage:
+        token = _extract_bearer_token(authorization)
+        student_sess = await verify_student_session(_db.database, token)
+        if not student_sess:
+            raise HTTPException(
+                status_code=401,
+                detail="Valid student bearer token required to link a lab session to a class or assignment.",
+            )
+        # Always derive class_id and student_id from the verified token; ignore body values
+        linked_class_id = student_sess["class_id"]
+        linked_student_id = student_sess["student_id"]
+
+        if body.assignment_id and body.assignment_id.strip():
+            asg = await _db.database["assignments"].find_one({"assignment_id": body.assignment_id.strip()})
+            if not asg:
+                raise HTTPException(status_code=404, detail="Assignment not found.")
+            if asg.get("class_id") != linked_class_id:
+                raise HTTPException(status_code=403, detail="Assignment belongs to another class.")
+            if asg.get("experiment_id") != body.experiment_id:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"Session experiment '{body.experiment_id}' does not match "
+                        f"assignment experiment '{asg.get('experiment_id')}'."
+                    ),
+                )
+            linked_assignment_id = body.assignment_id.strip()
+
     clean_nickname = sanitize_text(body.nickname, max_length=24) or "Researcher"
     session = create_session(body.experiment_id, clean_nickname)
-    # Store classroom linkage if provided
-    if body.class_id:
-        session.class_id = body.class_id
-    if body.student_id:
-        session.student_id = body.student_id
-    if body.assignment_id:
-        session.assignment_id = body.assignment_id
+    session.class_id = linked_class_id
+    session.student_id = linked_student_id
+    session.assignment_id = linked_assignment_id
     session_dict = session.model_dump()
     await _db.upsert_lab_session(session_dict)
     return session_dict
