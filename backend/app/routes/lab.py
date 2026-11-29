@@ -79,6 +79,9 @@ class LabReportResponse(BaseModel):
     report_markdown: str | None = None
     hints_used: int = 0
     reality_checks_summary: str = "11/11 passed"
+    completed: bool = False
+    steps_completed: int = 0
+    steps_total: int = 0
     created_at: str
 
 
@@ -959,6 +962,26 @@ async def finish_session(session_id: str, body: FinishSessionRequest | None = No
     report_id = str(uuid.uuid4())
     now_iso = datetime.now(timezone.utc).isoformat()
 
+    # F1: Record protocol completion metadata without altering score formulas
+    try:
+        exp_def = get_experiment(session.experiment_id)
+        steps_total = len(exp_def.protocol)
+    except Exception:
+        steps_total = 0
+    steps_completed = len(session.protocol_progress)
+    completed = steps_total > 0 and steps_completed >= steps_total
+
+    if not completed:
+        if report_md:
+            report_md = f"**Status**: INCOMPLETE ({steps_completed}/{steps_total} steps completed)\n\n" + report_md
+        else:
+            report_md = (
+                f"# Orbis Lab Report\n"
+                f"**Status**: INCOMPLETE ({steps_completed}/{steps_total} steps completed)\n"
+                f"**Experiment**: {session.experiment_id}\n"
+                f"**Grade**: {grade} ({total_score}/100)\n"
+            )
+
     report_doc = {
         "report_id": report_id,
         "session_id": session_id,
@@ -974,6 +997,9 @@ async def finish_session(session_id: str, body: FinishSessionRequest | None = No
         "report_markdown": report_md,
         "hints_used": getattr(session, "hints_used", 0),
         "reality_checks_summary": "11/11 passed",
+        "completed": completed,
+        "steps_completed": steps_completed,
+        "steps_total": steps_total,
         "created_at": now_iso,
         # Classroom linkage (may be None for free-play sessions)
         "class_id": session.class_id,
