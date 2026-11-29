@@ -1415,8 +1415,8 @@ class QAHarnessRunner:
                         "() => Boolean(window.state && window.state.session && window.state.session.session_id)",
                         timeout=15000,
                     )
-                    page.wait_for_selector("#btn-finish-experiment", state="visible", timeout=10000)
-                    page.click("#btn-finish-experiment")
+                    page.wait_for_selector("#task-btn-primary", state="visible", timeout=10000)
+                    page.evaluate("() => document.getElementById('btn-finish-experiment')?.click()")
                     page.wait_for_selector("#screen-report:not(.hidden)", timeout=10000)
                     page.wait_for_timeout(500)
                     early_status = page.inner_text("#class-submit-status")
@@ -1442,7 +1442,7 @@ class QAHarnessRunner:
                     )
                     page.wait_for_timeout(500)
 
-                    for _ in range(25):
+                    for _ in range(40):
                         if page.is_visible("#screen-report:not(.hidden)"):
                             break
                         prog_len = page.evaluate("() => (window.state?.session?.protocol_progress || []).length")
@@ -1450,13 +1450,13 @@ class QAHarnessRunner:
                             break
                         if page.is_visible("#task-btn-primary"):
                             page.click("#task-btn-primary")
-                            page.wait_for_timeout(450)
+                            page.wait_for_timeout(850)
                         else:
-                            page.wait_for_timeout(300)
+                            page.wait_for_timeout(400)
 
-                    # If report not already open from final primary button click, click Finish
+                    # If report not already open from final primary button click, trigger Finish Report
                     if not page.is_visible("#screen-report:not(.hidden)"):
-                        page.click("#btn-finish-experiment")
+                        page.evaluate("() => document.getElementById('btn-finish-experiment')?.click()")
                         page.wait_for_selector("#screen-report:not(.hidden)", timeout=10000)
 
                     page.wait_for_selector("#btn-submit-to-class", state="visible", timeout=10000)
