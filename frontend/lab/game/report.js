@@ -23,6 +23,8 @@ export class ReportScreen {
     const breakdown = reportData.score_breakdown || { safety: 0, accuracy: 0, technique: 0, protocol: 0 };
     const violations = reportData.violations || [];
     const lessons = reportData.lessons_learned || [];
+    const assignmentId = reportData.assignment_id || state.session?.assignment_id || state.currentAssignmentId || null;
+    const isCompleted = reportData.completed !== false;
 
     if (score >= 85) {
       soundFX.playFanfare();
@@ -188,6 +190,24 @@ export class ReportScreen {
         <div id="report-leaderboard-entries" style="font-size:0.8rem; font-family:var(--font-mono); color:#94a3b8;">Loading standings...</div>
       </div>
 
+      ${
+        assignmentId
+          ? `
+        <div id="report-classroom-submit" style="background:rgba(14,165,233,0.1); border:1px solid rgba(56,189,248,0.35); border-radius:8px; padding:14px 16px; margin-bottom:18px;">
+          <h4 style="font-size:0.85rem; color:#38bdf8; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:8px;">Classroom Assignment</h4>
+          ${
+            isCompleted
+              ? `<div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+                   <button type="button" class="btn btn-primary" id="btn-submit-to-class" style="min-height:40px;">Submit to my class</button>
+                   <span id="class-submit-status" style="font-size:0.88rem; color:#e2e8f0;">Ready to submit your completed run.</span>
+                 </div>`
+              : `<div id="class-submit-status" style="font-size:0.9rem; color:#fbbf24; font-weight:600;">Finish all steps first before submitting to your class.</div>`
+          }
+        </div>
+      `
+          : ''
+      }
+
       <div style="display:flex; gap:12px; margin-top:20px; flex-wrap:wrap;">
         <button type="button" class="btn btn-secondary" id="btn-report-lobby" style="flex:1; min-height:40px;">Return to Lobby</button>
         <button type="button" class="btn btn-secondary" id="btn-report-print" style="flex:1; min-height:40px;">🖨️ Download PDF / Print</button>
@@ -212,6 +232,30 @@ export class ReportScreen {
           const debriefText = document.getElementById('debrief-text');
           if (debriefText) debriefText.textContent = 'Laboratory protocol completed. Review score breakdown above.';
         });
+    }
+
+    const btnSubmitClass = document.getElementById('btn-submit-to-class');
+    if (btnSubmitClass && assignmentId && reportData.session_id) {
+      btnSubmitClass.onclick = async () => {
+        const statusEl = document.getElementById('class-submit-status');
+        btnSubmitClass.disabled = true;
+        btnSubmitClass.textContent = 'Submitting...';
+        try {
+          const sub = await api.submitAssignment(assignmentId, reportData.session_id);
+          btnSubmitClass.textContent = 'Submitted ✓';
+          if (statusEl) {
+            statusEl.style.color = '#6ee7b7';
+            statusEl.innerHTML = `Submitted! Server score: <strong>${sub.score}/100</strong> (Grade <strong>${sub.grade}</strong>) — <a href="/student.html" style="color:#38bdf8;">View in Student Class View</a>`;
+          }
+        } catch (err) {
+          btnSubmitClass.disabled = false;
+          btnSubmitClass.textContent = 'Submit to my class';
+          if (statusEl) {
+            statusEl.style.color = '#fca5a5';
+            statusEl.textContent = err.message || 'Could not submit assignment.';
+          }
+        }
+      };
     }
 
     const btnLobby = document.getElementById('btn-report-lobby');
