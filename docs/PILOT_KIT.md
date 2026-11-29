@@ -4,11 +4,13 @@
 > **Legal & Compliance Notice:** This document is **not a legal compliance claim**. Any **pilot with minors requires legal review** (including India's DPDPA 2023 and applicable school/institutional policies) before students under 18 use the platform.
 
 ## 1. Teacher Quick-Start (10 Minutes)
+> **Note:** Classroom pages (`/teacher.html` and `/student.html`) are **not linked from the lab lobby**. Share those direct URLs with teachers and students.
+
 1. **Receive invite token:** The pilot administrator runs `scripts/create_teacher.py` and sends you a single-use invite token.
 2. **Sign in (`/teacher.html`):** Paste your invite token and click **Redeem Invite Token**.
 3. **Create a class (2 min):** Enter a class name (e.g. `Pharm 201 — Section A`) and click **Create Class**. Copy the 6-character join code.
-4. **Assign an experiment (2 min):** Choose an experiment ID (e.g. `pk_ward`, `titration_bench`, `launch_bench`, `dose_lab`, `kinetics_bench`, `buffer_bench`), enter a title, and click **Create Assignment**.
-5. **Share with students (1 min):** Share the `/student.html` URL and the 6-character join code. Tell students to pick a **nickname** (no real name, email, or phone number).
+4. **Assign an experiment (2 min):** Choose an experiment ID (`pk_ward`, `titration_bench`, `launch_bench`, `dose_lab`, `kinetics_bench`, `buffer_bench`), enter a title, and click **Create Assignment**.
+5. **Share with students (1 min):** Share the `/student.html` URL and the 6-character join code. Tell students to pick a **nickname** (no real name, email, or phone number), then click **Start** on their assignment, complete the protocol, and click **Submit to my class** on the finish screen.
 6. **Review results & export (5 min):** Watch submissions appear in the **Submissions** table, check **Class Analytics**, and click **Export CSV** when done.
 
 ## 2. What to Tell a Teacher

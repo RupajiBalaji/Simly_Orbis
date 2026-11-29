@@ -14,17 +14,21 @@ During the pilot, teacher accounts are provisioned by the Simly Orbis administra
 2. Copy the generated **6-character Join Code** and share it with your students in class.
 3. Need to revoke an old code? Click **Reset Join Code** at any time—the old code stops working immediately.
 
-## 3. How Students Join (Privacy-First)
+## 3. How Students Join & Complete Assignments (Privacy-First)
+> **Note:** Classroom pages (`/teacher.html` and `/student.html`) are direct URLs and are **not linked from the main lab lobby**. Share the `/student.html` URL directly with your class.
+
 1. Students open `/student.html`.
-2. They enter the **Class Code** and a **Nickname** (2–24 characters).
+2. They enter the **Class Code** and a **Nickname** (2–24 characters, unique per class).
    - **No student email or password** is ever requested or stored.
    - The nickname filter automatically blocks email addresses, phone numbers, URLs, and inappropriate language.
 3. Students can optionally check **Opt in to class leaderboard** (off by default).
+4. Under **Assignments**, students click **Start** next to an assignment. This launches the 3D lab linked to their student token and assignment.
+5. After completing all protocol steps and finishing the lab, students click **Submit to my class** right on the report screen (if they finish early without completing all steps, the report warns `"Finish all steps first"` and does not submit unless `allow_incomplete` was enabled).
 
 ## 4. Creating Assignments
-1. In **Assign Experiment**, choose an `Experiment ID` (e.g. `pk_oral_ward`, `launch_orbit_bench`, `chem_titration`, `pharma_trial`).
+1. In **Assign Experiment**, choose an `Experiment ID` (`pk_ward`, `titration_bench`, `launch_bench`, `dose_lab`, `kinetics_bench`, `buffer_bench`).
 2. Add a title, optional **Parameter Presets** JSON (e.g. `{"dose_mg": 500}`), an optional ISO due date, and check **Graded assignment** (or leave unchecked for practice).
-3. Students see the assignment immediately in `/student.html` and can submit their completed runs.
+3. Students see the assignment immediately in `/student.html` and click **Start** to run and submit it.
 
 ## 5. Reviewing Progress, Analytics & CSV Export
 - **Roster:** Shows student nicknames and leaderboard opt-in status.

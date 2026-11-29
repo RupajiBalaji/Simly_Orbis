@@ -1,9 +1,10 @@
 # Simly Orbis — Release Candidate Notes (`1.0.0-rc.1`)
 
 ## Release Highlights
-- **Classroom & RBAC (P6 + P6-FIX):**
-  - Invite-only teacher accounts (`scripts/create_teacher.py`, `/teacher.html`), nickname-only student join (`/student.html`), assignments, opt-in leaderboards, analytics, and formula-safe CSV export.
-  - **Server-verified submissions:** `POST /api/classroom/student/assignments/{id}/submit` accepts only `session_id` and reads score, grade, violations, and time from the server's `lab_reports` collection.
+- **Classroom & RBAC (P6 + P6-FIX-1/2/3):**
+  - Invite-only teacher accounts (`scripts/create_teacher.py`, `/teacher.html`), nickname-only student join (`/student.html`), assignments with **Start** launch links, **Submit to my class** on the report screen, opt-in leaderboards (completed runs only), analytics, and formula-safe CSV export.
+  - Note: Classroom pages (`/teacher.html`, `/student.html`) are direct URLs and are **not linked from the lab lobby**.
+  - **Server-verified submissions:** `POST /api/classroom/student/assignments/{id}/submit` accepts only `session_id` and reads `completed`, score, grade, violations, and time from the server's token-bound `lab_reports` collection.
   - Case-insensitive per-class nickname uniqueness (`409 Conflict`), indexed `join_code_hash` lookup, and `404` cross-tenant teacher isolation.
 - **AI Safety & Evaluation (P7):**
   - Dr. Orbis mentor & Ask Orbis with explicit `refused` flags, daily token/cost caps, rule-based fallbacks for all 34 rule IDs, and `scripts/eval_ai.py` (`docs/AI_EVAL_LATEST.md`).
