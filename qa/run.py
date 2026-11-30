@@ -1459,9 +1459,9 @@ class QAHarnessRunner:
                         if confirm_btn.count() > 0 and confirm_btn.first.is_visible():
                             confirm_btn.first.click()
                             page.wait_for_timeout(500)
-                        elif page.is_visible("#task-btn-primary:enabled"):
+                        elif page.locator("#task-btn-primary").is_visible() and page.locator("#task-btn-primary").is_enabled():
                             try:
-                                page.locator("#task-btn-primary:enabled").click(timeout=2000)
+                                page.locator("#task-btn-primary").click(timeout=2000)
                             except Exception:
                                 pass
                             page.wait_for_timeout(700)
