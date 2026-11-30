@@ -1457,7 +1457,7 @@ class QAHarnessRunner:
                         ("advance_time", "ward_clock", {"hours": 1.2}),
                         ("label", "tube_1", {"text": "Pt t=1.2h"}),
                         ("draw_blood", "tube_1", {}),
-                        ("run_assay", "centrifuge", {"sample_id": "tube_1"}),
+                        ("run_assay", "tube_1", {}),
                         ("dispose_waste", "biohazard_bin", {"item": "blood_tube_1"}),
                         ("remove_ppe", "avatar", {"item": "all"}),
                         ("wash_hands", "sink", {}),
