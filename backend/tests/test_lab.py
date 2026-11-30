@@ -403,10 +403,26 @@ async def test_lab_session_api_lifecycle(client: AsyncClient):
     assert act_resp.status_code == 200
     assert len(act_resp.json()) > 5
 
-    # 3. Post an action (wear PPE)
-    act_post = await client.post(f"/api/lab/sessions/{session_id}/actions", json={"action": "wear_ppe", "target": "all"})
-    assert act_post.status_code == 200
-    assert act_post.json()["accepted"] is True
+    # 3. Complete full pk_ward protocol so run qualifies for leaderboard (G1)
+    for step in [
+        {"action": "wear_ppe", "target": "all"},
+        {"action": "tare_balance"},
+        {"action": "weigh", "params": {"dose_mg": 500.0}},
+        {"action": "dissolve", "params": {"volume_ml": 50.0}},
+        {"action": "label", "target": "dosing_cup", "params": {"text": "Paracetamol 500mg"}},
+        {"action": "administer_oral"},
+        {"action": "advance_time", "params": {"hours": 1.2}},
+        {"action": "label", "target": "tube_1", "params": {"text": "Pt t=1.2h"}},
+        {"action": "draw_blood", "target": "tube_1"},
+        {"action": "run_assay", "target": "tube_1"},
+        {"action": "dispose_waste", "target": "biohazard_bin", "params": {"item": "blood_tube_1"}},
+        {"action": "remove_ppe", "target": "all"},
+        {"action": "wash_hands"},
+        {"action": "submit_report"},
+    ]:
+        act_post = await client.post(f"/api/lab/sessions/{session_id}/actions", json=step)
+        assert act_post.status_code == 200
+        assert act_post.json()["accepted"] is True
 
     # 4. Finish session
     fin_resp = await client.post(f"/api/lab/sessions/{session_id}/finish")
