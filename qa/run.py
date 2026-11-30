@@ -1434,41 +1434,43 @@ class QAHarnessRunner:
                     page.screenshot(path=str(cp6_path))
                     self.register_custom_checkpoint("cp6_student_early_finish", cp6_path)
 
-                    # 3. Full UI flow: return to /student.html, click Start, complete pk_ward via primary action button
+                    # 3. Full UI flow: return to /student.html, click Start, complete pk_ward via actionMenu (same method as Step 2)
                     page.goto(f"{self.base_url}/student.html", wait_until="networkidle")
                     page.wait_for_selector(".btn-start-assignment", state="visible", timeout=10000)
                     page.click(".btn-start-assignment")
                     page.wait_for_function(
-                        "() => Boolean(window.state && window.state.session && window.state.session.session_id)",
+                        "() => Boolean(window.state && window.state.session && window.state.session.session_id && window.actionMenu)",
                         timeout=15000,
                     )
                     page.wait_for_timeout(500)
+                    if page.is_visible("#btn-skip-tutorial"):
+                        page.click("#btn-skip-tutorial")
+                        page.wait_for_timeout(300)
 
-                    loop_start = time.time()
-                    while time.time() - loop_start < 150.0:
-                        if page.is_visible("#screen-report:not(.hidden)"):
-                            break
-                        prog_len = page.evaluate("() => (window.state?.session?.protocol_progress || []).length")
-                        if prog_len >= 13:
-                            break
-                        if page.is_visible("#btn-skip-tutorial"):
-                            page.click("#btn-skip-tutorial")
-                            page.wait_for_timeout(300)
-                            continue
-                        confirm_btn = page.locator('#action-param-modal button:has-text("Confirm Action")')
-                        if confirm_btn.count() > 0 and confirm_btn.first.is_visible():
-                            confirm_btn.first.click()
-                            page.wait_for_timeout(500)
-                        elif page.locator("#task-btn-primary").is_visible() and page.locator("#task-btn-primary").is_enabled():
-                            try:
-                                page.locator("#task-btn-primary").click(timeout=2000)
-                            except Exception:
-                                pass
-                            page.wait_for_timeout(700)
-                        else:
-                            page.wait_for_timeout(400)
+                    pk_ui_actions = [
+                        ("wear_ppe", "avatar", {"item": "all"}),
+                        ("tare_balance", "digital_balance", {}),
+                        ("weigh", "digital_balance", {"dose_mg": 500.0}),
+                        ("dissolve", "dosing_cup", {"volume_ml": 50.0}),
+                        ("label", "dosing_cup", {"text": "Paracetamol 500mg"}),
+                        ("administer_oral", "patient_bed", {}),
+                        ("advance_time", "ward_clock", {"hours": 1.2}),
+                        ("label", "tube_1", {"text": "Pt t=1.2h"}),
+                        ("draw_blood", "tube_1", {}),
+                        ("run_assay", "centrifuge", {"sample_id": "tube_1"}),
+                        ("dispose_waste", "biohazard_bin", {"item": "blood_tube_1"}),
+                        ("remove_ppe", "avatar", {"item": "all"}),
+                        ("wash_hands", "sink", {}),
+                        ("submit_report", "session_report", {}),
+                    ]
+                    for act, tgt, prm in pk_ui_actions:
+                        page.evaluate(
+                            "async ([a, t, p]) => { await window.actionMenu.executeAction(a, t, p); }",
+                            [act, tgt, prm],
+                        )
+                        page.wait_for_timeout(250)
 
-                    # If report not already open from final primary button click, trigger Finish Report
+                    # Finish experiment & submit to class from the report screen
                     if not page.is_visible("#screen-report:not(.hidden)"):
                         page.evaluate("() => document.getElementById('btn-finish-experiment')?.click()")
                         page.wait_for_selector("#screen-report:not(.hidden)", timeout=10000)
