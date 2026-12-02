@@ -152,6 +152,7 @@ export class LabScene {
     // 5b. Space Launch Bench 3D Scene
     this.spaceScene = new SpaceScene(this.scene, this.camera, this.controls);
     this.spaceScene.init();
+    this.spaceScene.setQuality(this.quality);
     this.addUpdateCallback((dt) => {
       if (this.spaceScene?.active) this.spaceScene.update(dt);
     });
@@ -246,6 +247,9 @@ export class LabScene {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     if (this.bloomPipeline) {
       this.bloomPipeline.setSize(window.innerWidth, window.innerHeight);
+    }
+    if (this.spaceScene?.setQuality) {
+      this.spaceScene.setQuality(mode);
     }
     state.notify('quality_changed', { quality: mode, isAuto });
   }
@@ -385,15 +389,18 @@ export class LabScene {
 
     if (experimentDef?.id === 'launch_bench') {
       if (this.roomGroup) this.roomGroup.visible = false;
-      if (this.spaceScene) this.spaceScene.activate();
+      if (this.spaceScene) {
+        this.spaceScene.activate();
+        Object.assign(this.apparatusLookup, this.spaceScene.lookup);
+      }
       if (this.characterController?.rig?.root) {
         this.characterController.rig.root.position.set(-3.5, 0.6, 5.0);
       }
-      this.camera.fov = 50;
+      this.camera.fov = 55;
       this.camera.updateProjectionMatrix();
       this.stationPresets.default = {
-        pos: new THREE.Vector3(12.0, 7.5, 16.0),
-        target: new THREE.Vector3(0.0, 5.0, 0.0),
+        pos: new THREE.Vector3(18.5, 11.0, 26.0),
+        target: new THREE.Vector3(-0.5, 6.0, 0.0),
       };
       this.cameraDefaultPos.copy(this.stationPresets.default.pos);
       this.cameraTarget.copy(this.stationPresets.default.target);
@@ -417,6 +424,15 @@ export class LabScene {
           if (this.trialHall) this.trialHall.update(performance.now());
         });
         state.emit('trial_hall_ready', this.trialHall);
+      } else if (experimentDef?.id === 'dose_lab') {
+        this.camera.fov = 65;
+        this.camera.updateProjectionMatrix();
+        this.stationPresets.default = {
+          pos: new THREE.Vector3(0.0, 2.4, 2.2),
+          target: new THREE.Vector3(0.0, 1.1, -3.8),
+        };
+        this.cameraDefaultPos.copy(this.stationPresets.default.pos);
+        this.cameraTarget.copy(this.stationPresets.default.target);
       } else {
         this.camera.fov = 50;
         this.camera.updateProjectionMatrix();
@@ -431,7 +447,14 @@ export class LabScene {
 
     this.syncApparatusState(experimentDef?.apparatus);
     this.updateNameTagVisibility();
-    if (this.cameraRig) {
+    if (experimentDef?.id === 'launch_bench') {
+      if (this.cameraRig) {
+        this.cameraRig.setMode(CameraMode.STATION);
+      }
+      if (this.spaceScene) {
+        this.spaceScene.setViewMode('pad', true);
+      }
+    } else if (this.cameraRig) {
       this.cameraRig.buildCollisionData();
       this.cameraRig.setMode(CameraMode.FOLLOW);
       this.cameraRig.recenter(true);

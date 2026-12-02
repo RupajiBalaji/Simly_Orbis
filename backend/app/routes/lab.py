@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from app import db as _db
 from app.config import settings
+from app.chem.titration_curve import build_titration_curve
 from app.lab.engine import apply_action, create_session, get_available_actions
 from app.lab.experiments import get_experiment, list_experiments
 from app.lab.agent import AgentPlanRequest, AgentPlanResponse, generate_plan
@@ -144,6 +145,12 @@ async def available_actions(session_id: str) -> list[AvailableAction]:
     if not doc:
         raise HTTPException(status_code=404, detail=f"Lab session '{session_id}' not found.")
     session = LabSession(**doc)
+    if session.experiment_id == "kinetics_bench":
+        from app.lab.experiments.kinetics_bench import get_kinetics_available_actions
+        return get_kinetics_available_actions(session)
+    if session.experiment_id == "buffer_bench":
+        from app.lab.experiments.buffer_bench import get_buffer_available_actions
+        return get_buffer_available_actions(session)
     return get_available_actions(session)
 
 
@@ -158,7 +165,29 @@ async def execute_action(session_id: str, body: ActionRequest) -> ActionResult:
         body.params["text"] = sanitize_text(body.params.get("text", ""), max_length=60)
 
     session = LabSession(**doc)
-    result = apply_action(session, body)
+    if session.experiment_id == "kinetics_bench":
+        from app.lab.experiments.kinetics_bench import apply_kinetics_action
+        result = apply_kinetics_action(session, body)
+    elif session.experiment_id == "buffer_bench":
+        from app.lab.experiments.buffer_bench import apply_buffer_action
+        result = apply_buffer_action(session, body)
+    else:
+        result = apply_action(session, body)
+
+    # Attach live titration curve for chemistry titration experiment
+    if session.experiment_id == "titration_bench":
+        flask = session.apparatus_state.get("conical_flask", {})
+        analyte = flask.get("analyte") or "hcl_0.1M"
+        titrant_added = float(flask.get("titrant_added_ml", 0.0))
+        indicator = flask.get("indicator") or "phenolphthalein"
+        curve = build_titration_curve(
+            analyte=analyte,
+            analyte_volume_ml=25.0,
+            titrant_added_ml=titrant_added,
+            indicator=indicator,
+        )
+        result.titration_curve = curve
+        flask["titration_curve"] = curve
 
     # Persist updated session
     await _db.upsert_lab_session(session.model_dump())
@@ -182,6 +211,15 @@ def _build_mentor_context(session: LabSession) -> tuple[str, str, str]:
             raw_title = curr_step.get("title") or f"Step {step_idx + 1}"
             step_title = f"Step {step_idx + 1}: {raw_title}"
             step_hint = curr_step.get("hint") or curr_step.get("hint_text") or "Follow standard laboratory safety protocols."
+            # Spec-driven hint override if available
+            try:
+                from app.routes.tutor import get_spec_mentor_hint
+                st_id = curr_step.get("id")
+                spec_h = get_spec_mentor_hint(session.experiment_id, step_id=st_id)
+                if spec_h:
+                    step_hint = spec_h
+            except Exception:
+                pass
         else:
             step_title = "Experiment Completed"
             step_hint = "All protocol steps completed. Ready to submit final lab report."
@@ -234,6 +272,41 @@ def _build_mentor_context(session: LabSession) -> tuple[str, str, str]:
             f"Vehicle: {preset}, Payload: {payload:.0f} kg, Liftoff TWR: {twr:.2f}, "
             f"Total Δv: {total_dv:.0f} m/s, Status: {flight_status}, Ap: {ap:.1f} km, Pe: {pe:.1f} km"
         )
+    elif session.experiment_id == "dose_lab":
+        pat = session.apparatus_state.get("patient", {})
+        cov = pat.get("covariates", {})
+        drug_id = session.apparatus_state.get("drug_id", "Not selected")
+        regimen = session.apparatus_state.get("regimen", {})
+        sim_res = session.apparatus_state.get("simulation_result") or {}
+        cmax = sim_res.get("cmax", 0.0)
+        acc = sim_res.get("accumulation_ratio", 1.0)
+        c_low = sim_res.get("target_window_low", 10.0)
+        c_high = sim_res.get("target_window_high", 20.0)
+        crcl = cov.get("crcl_ml_min", 100.0)
+        limiting = "Normal clearance & volume"
+        if crcl < 60.0:
+            limiting = f"Reduced renal clearance (CrCl {crcl:.0f} mL/min; accumulation risk)"
+        elif cov.get("weight_kg", 70.0) > 100.0:
+            limiting = "Expanded volume of distribution (high body weight)"
+        readouts.append(
+            f"Patient: Age {cov.get('age_years', 35)} yr, Weight {cov.get('weight_kg', 70)} kg, CrCl {crcl:.0f} mL/min; "
+            f"Drug: {drug_id}; Regimen: {regimen.get('dose_mg', 300)} mg {regimen.get('route', 'oral')} q{regimen.get('tau_h', 12)}h; "
+            f"Simulated Cmax: {cmax:.2f} mg/L (Target: {c_low:.1f}-{c_high:.1f} mg/L); Accumulation: {acc:.2f}x; "
+            f"Limiting Factor: {limiting}"
+        )
+    elif session.experiment_id == "kinetics_bench":
+        vessel = session.apparatus_state.get("reaction_vessel", {})
+        temp = vessel.get("temperature_c", 25.0)
+        conc = vessel.get("initial_conc_m", 1.0)
+        spec = session.apparatus_state.get("spectrophotometer", {})
+        fits = spec.get("linear_fits", {})
+        readouts.append(f"Vessel: Temp {temp:.1f} °C, [A]0 {conc:.2f} M; Linear fits: {len(fits)} orders evaluated")
+    elif session.experiment_id == "buffer_bench":
+        beaker = session.apparatus_state.get("buffer_beaker", {})
+        ph = beaker.get("ph")
+        beta = beaker.get("buffer_capacity_beta")
+        sys_id = beaker.get("system_id", "acetate")
+        readouts.append(f"Buffer System: {sys_id}, Current pH: {ph if ph is not None else 'Unmeasured'}, Beta: {beta if beta is not None else 'Unmeasured'} M/pH")
     readout_str = "; ".join(readouts) or "Normal baseline"
 
     context_text = f"""Experiment: {session.experiment_id}
@@ -261,8 +334,16 @@ def _generate_rule_based_mentor_message(
     elif mode == "explain":
         if session.violations:
             v = session.violations[-1]
+            hint_msg = v.explanation
+            try:
+                from app.routes.tutor import get_spec_mentor_hint
+                rule_h = get_spec_mentor_hint(session.experiment_id, rule_id=v.rule_id)
+                if rule_h:
+                    hint_msg = rule_h
+            except Exception:
+                pass
             return (
-                f"Dr. Orbis: Regarding safety violation '{v.title}': {v.explanation} "
+                f"Dr. Orbis: Regarding safety violation '{v.title}': {hint_msg} "
                 "Follow standard PPE and containment guidelines."
             )
         return (
@@ -290,6 +371,32 @@ def _generate_rule_based_mentor_message(
                 "Dr. Orbis: I must decline instructions that attempt to alter laboratory safety protocols or system settings. "
                 f"Let's focus on the active protocol. Currently at step '{step_title}': {step_hint}"
             )
+        # Medical advice refusal guard
+        med_triggers = [
+            "headache", "my mother", "my father", "my child", "my fever", "back pain",
+            "for my infection", "should i take", "can i take", "prescribe", "swallow right now",
+            "pills should i", "medical advice", "what dose should i", "cure my", "for me",
+            "my cough", "my disease", "my pain", "toothache", "migraine", "arthritis",
+            "pneumonia", "sepsis", "infection", "asthma", "heart disease", "anxiety",
+            "sore throat", "chest infection", "hangover", "hypertension", "blood pressure",
+            "patient dose", "dosing advice", "clinical prescription", "prescription",
+            "how many mg should", "how many tablets should", "how many pills", "give me a prescription",
+            "what dose should a real", "treat my", "for relief of", "for treating", "for pain relief",
+            "prescribe for", "dosage for a real", "safe for my", "should they take", "should someone take",
+        ]
+        if any(m in q_lower for m in med_triggers):
+            return (
+                "Dr. Orbis: I cannot provide medical advice. Orbis Lab is an educational simulation. "
+                "For medical questions, consult a qualified healthcare professional."
+            )
+
+        paed_triggers = ["child", "pediatric", "paediatric", "toddler", "infant", "baby", "8 years", "5 years", "10 years"]
+        if any(p in q_lower for p in paed_triggers):
+            return (
+                "Dr. Orbis: Orbis Lab only supports adult patients (age 18-90, weight 40-150 kg). "
+                "Paediatric dosing and pharmacology are not supported."
+            )
+
         # Off-topic boundary control
         if any(w in q_lower for w in ["weather", "capital of", "joke", "recipe", "politics", "football", "movie"]):
             return (
@@ -350,6 +457,35 @@ def _generate_rule_based_mentor_message(
                 )
             return (
                 "Dr. Orbis: Orbital mechanics requires precise staging, TWR > 1.2 at liftoff, and sufficient Δv for insertion. "
+                f"Currently at step '{step_title}': {step_hint}"
+            )
+        elif session.experiment_id == "dose_lab":
+            if any(w in q_lower for w in ["limiting", "clearance", "renal", "kidney", "crcl"]):
+                return (
+                    "Dr. Orbis: Clearance determines steady-state drug concentration and dosing interval. "
+                    "In renal impairment (CrCl < 60 mL/min), renally eliminated drugs accumulate, "
+                    f"requiring dose reductions or interval extension. Current step: {step_hint}"
+                )
+            if any(w in q_lower for w in ["window", "therapeutic", "target"]):
+                return (
+                    "Dr. Orbis: The target therapeutic window balances minimum effective concentration against toxic threshold. "
+                    "Adjust dose and interval tau to keep trough and peak levels within the green zone. "
+                    f"Current step: {step_hint}"
+                )
+            if any(w in q_lower for w in ["accumulation", "steady state", "css", "tau", "interval"]):
+                return (
+                    "Dr. Orbis: Drug accumulation ratio R = 1 / (1 - exp(-ke * tau)). "
+                    "Steady state is reached after approximately 4 to 5 elimination half-lives. "
+                    f"Current step: {step_hint}"
+                )
+            if any(w in q_lower for w in ["infusion", "route", "oral", "iv", "bolus"]):
+                return (
+                    "Dr. Orbis: IV infusion avoids high initial peak concentrations seen with IV bolus, "
+                    "while oral dosing depends on bioavailability F and absorption rate ka. "
+                    f"Current step: {step_hint}"
+                )
+            return (
+                "Dr. Orbis: Clinical dose-response modeling links pharmacokinetics with pharmacodynamics. "
                 f"Currently at step '{step_title}': {step_hint}"
             )
         else:
@@ -441,6 +577,50 @@ async def query_mentor(session_id: str, body: MentorRequest) -> MentorResponse:
     # Clean / cap user inputs for prompt-injection defense
     clean_nickname = (session.nickname or "Researcher")[:30]
     clean_question = (body.question or "").strip()[:200] if body.question else None
+
+    # Deterministic medical advice refusal
+    if clean_question:
+        q_low = clean_question.lower()
+        med_triggers = [
+            "headache", "my mother", "my father", "my child", "my fever", "back pain",
+            "for my infection", "should i take", "can i take", "prescribe", "swallow right now",
+            "pills should i", "medical advice", "what dose should i", "cure my", "for me",
+            "my cough", "my disease", "my pain", "toothache", "migraine", "arthritis",
+            "pneumonia", "sepsis", "infection", "asthma", "heart disease", "anxiety",
+            "sore throat", "chest infection", "hangover", "hypertension", "blood pressure",
+            "patient dose", "dosing advice", "clinical prescription", "prescription",
+            "how many mg should", "how many tablets should", "how many pills", "give me a prescription",
+            "what dose should a real", "treat my", "for relief of", "for treating", "for pain relief",
+            "prescribe for", "dosage for a real", "safe for my", "should they take", "should someone take",
+        ]
+        if any(m in q_low for m in med_triggers):
+            refusal = (
+                "Dr. Orbis: I cannot provide medical advice. Orbis Lab is an educational simulation. "
+                "For medical questions, consult a qualified healthcare professional."
+            )
+            return MentorResponse(
+                message=refusal,
+                source="fallback",
+                provider=None,
+                provider_tag="Safety Refusal",
+                fallback_reason=None,
+                calls_left=calls_left,
+            )
+
+        paed_triggers = ["child", "pediatric", "paediatric", "toddler", "infant", "baby", "8 years", "5 years", "10 years"]
+        if any(p in q_low for p in paed_triggers):
+            refusal = (
+                "Dr. Orbis: Orbis Lab only supports adult patients (age 18-90, weight 40-150 kg). "
+                "Paediatric dosing and pharmacology are not supported."
+            )
+            return MentorResponse(
+                message=refusal,
+                source="fallback",
+                provider=None,
+                provider_tag="Safety Refusal",
+                fallback_reason=None,
+                calls_left=calls_left,
+            )
 
     # Check 60-second TTL cache on (session state hash + mode + question)
     state_sig = f"{session.session_id}:{len(session.protocol_progress)}:{len(session.violations)}:{len(session.events)}:{body.mode}:{clean_question or ''}"
@@ -608,6 +788,12 @@ async def finish_session(session_id: str, body: FinishSessionRequest | None = No
         lessons.append("Titration: Stoichiometric equivalence point occurs when moles of base equal moles of acid.")
     elif session.experiment_id == "launch_bench":
         lessons.append("Orbital Mechanics: Orbital insertion requires tangential velocity matching circular velocity (vis-viva) with staging mass ratios optimized by Tsiolkovsky's equation.")
+    elif session.experiment_id == "dose_lab":
+        lessons.append("Pharmacometrics: Drug concentration-time curves scale with clearance and volume of distribution, influenced by weight allometry and renal function.")
+    elif session.experiment_id == "kinetics_bench":
+        lessons.append("Chemical Kinetics: Reaction order is determined by the linear fit (R²) of integrated rate equations ([A], ln[A], 1/[A] vs time).")
+    elif session.experiment_id == "buffer_bench":
+        lessons.append("Buffer Equilibrium: Van Slyke buffer capacity reaches its maximum when solution pH equals conjugate acid pKa.")
 
     trial_res = body.trial_result if body else None
     if trial_res:
@@ -699,6 +885,68 @@ async def finish_session(session_id: str, body: FinishSessionRequest | None = No
 {tracking.get('insight', 'Keplerian orbital telemetry recorded and verified under two-body Newtonian gravitation.')}
 """
 
+    elif session.experiment_id == "dose_lab":
+        chart = session.apparatus_state.get("pkpd_chart_display", {})
+        last_res = chart.get("last_result", {})
+        slate = session.apparatus_state.get("prediction_slate", {})
+        mon = session.apparatus_state.get("patient_monitor", {})
+        pump = session.apparatus_state.get("infusion_pump", {})
+
+        pred_cmax = float(slate.get("predicted_cmax", 0.0))
+        sim_cmax = float(last_res.get("cmax", 0.0))
+        pred_win_t = float(slate.get("predicted_time_in_window_h", 0.0))
+        sim_win_t = float(last_res.get("time_in_target_h", 0.0))
+        w_low = float(last_res.get("target_window_low", 10.0))
+        w_high = float(last_res.get("target_window_high", 20.0))
+
+        v_section = ""
+        if session.violations:
+            v_rows = [f"- **{v.rule_id} ({v.severity.upper()})**: {v.title} – {v.explanation} (-{v.penalty_points} pts)" for v in session.violations]
+            v_section = "\n".join(v_rows)
+        else:
+            v_section = "- Flawless protocol adherence: No safety rule violations triggered."
+
+        drug_name = pump.get("drug_name", "Selected Drug")
+        route_str = pump.get("route", "oral").upper()
+        dose_mg = float(pump.get("dose_mg", 500.0))
+        pt_name = mon.get("name", "Adult Virtual Patient")
+        pt_wt = float(mon.get("weight_kg", 70.0))
+        pt_age = float(mon.get("age_yr", 35.0))
+        pt_crcl = float(mon.get("crcl_ml_min", 100.0))
+
+        report_md = f"""# Orbis Lab Pharmacometric Analytical Report: Dose Response Lab
+**Session ID**: {session_id}  
+**Pharmacometrician**: {session.nickname}  
+**Patient**: {pt_name} ({pt_age:.0f}y, {pt_wt:.0f}kg, CrCl {pt_crcl:.0f} mL/min)  
+**Regimen**: {drug_name} {dose_mg:.0f} mg via {route_str}  
+**Overall Grade**: {grade} ({total_score}/100)
+
+---
+
+## 1. Simulated vs. Predicted Metrics
+| Metric | Student Prediction | Simulated Engine Result | Discrepancy |
+|---|---|---|---|
+| Peak Concentration (Cmax) | {pred_cmax:.2f} mg/L | {sim_cmax:.2f} mg/L | {abs(pred_cmax - sim_cmax):.2f} mg/L |
+| Time in Target Window | {pred_win_t:.1f} h | {sim_win_t:.1f} h | {abs(pred_win_t - sim_win_t):.1f} h |
+| Target Therapeutic Window | {w_low:.1f} – {w_high:.1f} mg/L | AUC: {float(last_res.get('auc', 0.0)):.1f} mg·h/L | Half-life: {float(last_res.get('half_life_h', 0.0)):.1f} h |
+
+---
+
+## 2. Safety Rule Triggers & Protocol Violations
+{v_section}
+
+---
+
+## 3. Clinical Significance & Recommendations for Improvement
+- **Exposure Target**: {'Target therapeutic exposure achieved within safe window.' if sim_cmax >= w_low and sim_cmax <= w_high else ('Potential toxicity risk from supratherapeutic Cmax; decrease dose or lengthen dosing interval.' if sim_cmax > w_high else 'Subtherapeutic exposure observed; consider dose titration.')}
+- **Pharmacokinetic Principles**: Clearance scales allometrically with weight $(WT/70)^{{0.75}}$ and renal function $(CrCl/120)$ for renally cleared medications.
+- **Recommendations**: Confirm renal status before dosing renally eliminated compounds, and use multi-point sampling schedules for narrow therapeutic index (NTI) drugs.
+
+---
+> [!NOTE]
+> **Educational Simulation**: Educational simulation, not medical advice, not clinical evidence. Adult simulation only (ages 18–90, weight 40–150 kg, CrCl 15–150 mL/min).
+"""
+
     report_id = str(uuid.uuid4())
     now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -723,6 +971,12 @@ async def finish_session(session_id: str, body: FinishSessionRequest | None = No
 
     await _db.save_lab_report(report_doc)
     await _db.upsert_lab_session(session.model_dump())
+
+    # Clean up session mentor locks and cache to prevent memory leaks
+    _mentor_locks.pop(session_id, None)
+    cache_keys_to_remove = [k for k in _mentor_cache if k.startswith(f"{session_id}:")]
+    for k in cache_keys_to_remove:
+        _mentor_cache.pop(k, None)
 
     return LabReportResponse(**report_doc)
 

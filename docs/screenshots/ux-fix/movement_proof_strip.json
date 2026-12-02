@@ -1,0 +1,347 @@
+{
+  "scenario": "pk_ward_movement_proof",
+  "viewport": {
+    "width": 1280,
+    "height": 720
+  },
+  "visible_persistent_elements_count": 5,
+  "modal_count": 0,
+  "yaws": {
+    "0": {
+      "before": {
+        "scenario": "pk_ward",
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "visible_persistent_elements_count": 5,
+        "visible_persistent_keys": [
+          "top-left",
+          "top-right",
+          "task-card",
+          "ask-orbis",
+          "dr-orbis"
+        ],
+        "modal_count": 0,
+        "visible_modals": [],
+        "large_overlays": [],
+        "canvas_frame_count": 125,
+        "canvas_dimensions": {
+          "w": 1280,
+          "h": 720
+        },
+        "hud_area_percent": 13.9,
+        "starting_score": "Score: 100",
+        "starting_safety": "Safety 100/100",
+        "safety_is_red": false,
+        "clipped_hud_elements": [],
+        "scene_camera_yaw": 0,
+        "camera_distance": 2.298,
+        "character_world_position": {
+          "x": -4,
+          "y": 0,
+          "z": 0.2
+        },
+        "character_screen_position": {
+          "x": 640,
+          "y": 546
+        }
+      },
+      "after": {
+        "scenario": "pk_ward",
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "visible_persistent_elements_count": 5,
+        "visible_persistent_keys": [
+          "top-left",
+          "top-right",
+          "task-card",
+          "ask-orbis",
+          "dr-orbis"
+        ],
+        "modal_count": 0,
+        "visible_modals": [],
+        "large_overlays": [],
+        "canvas_frame_count": 163,
+        "canvas_dimensions": {
+          "w": 1280,
+          "h": 720
+        },
+        "hud_area_percent": 13.9,
+        "starting_score": "Score: 100",
+        "starting_safety": "Safety 100/100",
+        "safety_is_red": false,
+        "clipped_hud_elements": [],
+        "scene_camera_yaw": 0,
+        "camera_distance": 3.318,
+        "character_world_position": {
+          "x": -4,
+          "y": 0,
+          "z": -1.6
+        },
+        "character_screen_position": {
+          "x": 640,
+          "y": 446
+        }
+      },
+      "camera_distance_delta": 1.02,
+      "screen_y_delta": 100,
+      "character_region_pixel_mae": 0.1872,
+      "passed": true
+    },
+    "90": {
+      "before": {
+        "scenario": "pk_ward",
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "visible_persistent_elements_count": 5,
+        "visible_persistent_keys": [
+          "top-left",
+          "top-right",
+          "task-card",
+          "ask-orbis",
+          "dr-orbis"
+        ],
+        "modal_count": 0,
+        "visible_modals": [],
+        "large_overlays": [],
+        "canvas_frame_count": 204,
+        "canvas_dimensions": {
+          "w": 1280,
+          "h": 720
+        },
+        "hud_area_percent": 13.9,
+        "starting_score": "Score: 100",
+        "starting_safety": "Safety 100/100",
+        "safety_is_red": false,
+        "clipped_hud_elements": [],
+        "scene_camera_yaw": 90,
+        "camera_distance": 2.884,
+        "character_world_position": {
+          "x": -4,
+          "y": 0,
+          "z": 0.2
+        },
+        "character_screen_position": {
+          "x": 640,
+          "y": 508
+        }
+      },
+      "after": {
+        "scenario": "pk_ward",
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "visible_persistent_elements_count": 5,
+        "visible_persistent_keys": [
+          "top-left",
+          "top-right",
+          "task-card",
+          "ask-orbis",
+          "dr-orbis"
+        ],
+        "modal_count": 0,
+        "visible_modals": [],
+        "large_overlays": [],
+        "canvas_frame_count": 242,
+        "canvas_dimensions": {
+          "w": 1280,
+          "h": 720
+        },
+        "hud_area_percent": 13.9,
+        "starting_score": "Score: 100",
+        "starting_safety": "Safety 100/100",
+        "safety_is_red": false,
+        "clipped_hud_elements": [],
+        "scene_camera_yaw": 90,
+        "camera_distance": 3.831,
+        "character_world_position": {
+          "x": -5.8,
+          "y": 0,
+          "z": 0.2
+        },
+        "character_screen_position": {
+          "x": 640,
+          "y": 449
+        }
+      },
+      "camera_distance_delta": 0.947,
+      "screen_y_delta": 59,
+      "character_region_pixel_mae": 0.2557,
+      "passed": true
+    },
+    "180": {
+      "before": {
+        "scenario": "pk_ward",
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "visible_persistent_elements_count": 5,
+        "visible_persistent_keys": [
+          "top-left",
+          "top-right",
+          "task-card",
+          "ask-orbis",
+          "dr-orbis"
+        ],
+        "modal_count": 0,
+        "visible_modals": [],
+        "large_overlays": [],
+        "canvas_frame_count": 283,
+        "canvas_dimensions": {
+          "w": 1280,
+          "h": 720
+        },
+        "hud_area_percent": 13.9,
+        "starting_score": "Score: 100",
+        "starting_safety": "Safety 100/100",
+        "safety_is_red": false,
+        "clipped_hud_elements": [],
+        "scene_camera_yaw": 180,
+        "camera_distance": 2.884,
+        "character_world_position": {
+          "x": -4,
+          "y": 0,
+          "z": 0.2
+        },
+        "character_screen_position": {
+          "x": 640,
+          "y": 508
+        }
+      },
+      "after": {
+        "scenario": "pk_ward",
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "visible_persistent_elements_count": 5,
+        "visible_persistent_keys": [
+          "top-left",
+          "top-right",
+          "task-card",
+          "ask-orbis",
+          "dr-orbis"
+        ],
+        "modal_count": 0,
+        "visible_modals": [],
+        "large_overlays": [],
+        "canvas_frame_count": 321,
+        "canvas_dimensions": {
+          "w": 1280,
+          "h": 720
+        },
+        "hud_area_percent": 13.9,
+        "starting_score": "Score: 100",
+        "starting_safety": "Safety 100/100",
+        "safety_is_red": false,
+        "clipped_hud_elements": [],
+        "scene_camera_yaw": 180,
+        "camera_distance": 3.702,
+        "character_world_position": {
+          "x": -4,
+          "y": 0,
+          "z": 1.64
+        },
+        "character_screen_position": {
+          "x": 640,
+          "y": 465
+        }
+      },
+      "camera_distance_delta": 0.818,
+      "screen_y_delta": 43,
+      "character_region_pixel_mae": 0.1422,
+      "passed": true
+    },
+    "270": {
+      "before": {
+        "scenario": "pk_ward",
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "visible_persistent_elements_count": 5,
+        "visible_persistent_keys": [
+          "top-left",
+          "top-right",
+          "task-card",
+          "ask-orbis",
+          "dr-orbis"
+        ],
+        "modal_count": 0,
+        "visible_modals": [],
+        "large_overlays": [],
+        "canvas_frame_count": 362,
+        "canvas_dimensions": {
+          "w": 1280,
+          "h": 720
+        },
+        "hud_area_percent": 13.9,
+        "starting_score": "Score: 100",
+        "starting_safety": "Safety 100/100",
+        "safety_is_red": false,
+        "clipped_hud_elements": [],
+        "scene_camera_yaw": 270,
+        "camera_distance": 2.884,
+        "character_world_position": {
+          "x": -4,
+          "y": 0,
+          "z": 0.2
+        },
+        "character_screen_position": {
+          "x": 640,
+          "y": 508
+        }
+      },
+      "after": {
+        "scenario": "pk_ward",
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "visible_persistent_elements_count": 5,
+        "visible_persistent_keys": [
+          "top-left",
+          "top-right",
+          "task-card",
+          "ask-orbis",
+          "dr-orbis"
+        ],
+        "modal_count": 0,
+        "visible_modals": [],
+        "large_overlays": [],
+        "canvas_frame_count": 400,
+        "canvas_dimensions": {
+          "w": 1280,
+          "h": 720
+        },
+        "hud_area_percent": 13.9,
+        "starting_score": "Score: 100",
+        "starting_safety": "Safety 100/100",
+        "safety_is_red": false,
+        "clipped_hud_elements": [],
+        "scene_camera_yaw": 270,
+        "camera_distance": 3.831,
+        "character_world_position": {
+          "x": -2.2,
+          "y": 0,
+          "z": 0.2
+        },
+        "character_screen_position": {
+          "x": 640,
+          "y": 449
+        }
+      },
+      "camera_distance_delta": 0.947,
+      "screen_y_delta": 59,
+      "character_region_pixel_mae": 0.1521,
+      "passed": true
+    }
+  }
+}

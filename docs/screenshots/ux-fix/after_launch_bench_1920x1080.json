@@ -1,0 +1,39 @@
+{
+  "scenario": "launch_bench",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "visible_persistent_elements_count": 5,
+  "visible_persistent_keys": [
+    "top-left",
+    "top-right",
+    "task-card",
+    "ask-orbis",
+    "dr-orbis"
+  ],
+  "modal_count": 0,
+  "visible_modals": [],
+  "large_overlays": [],
+  "canvas_frame_count": 90,
+  "canvas_dimensions": {
+    "w": 1920,
+    "h": 1080
+  },
+  "hud_area_percent": 5.2,
+  "starting_score": "Score: 100",
+  "starting_safety": "Safety 100/100",
+  "safety_is_red": false,
+  "clipped_hud_elements": [],
+  "scene_camera_yaw": 46.3,
+  "camera_distance": 32.143,
+  "character_world_position": {
+    "x": -3.5,
+    "y": 0.6,
+    "z": 5
+  },
+  "character_screen_position": {
+    "x": 781,
+    "y": 729
+  }
+}

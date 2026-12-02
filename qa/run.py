@@ -71,10 +71,14 @@ def compute_file_md5(file_path: Path) -> str:
 class QAHarnessRunner:
     """Authoritative end-to-end test harness orchestrator."""
 
-    def __init__(self, port: int | None = None, is_ci: bool = False, headless: bool = True) -> None:
+    def __init__(self, port: int | None = None, is_ci: bool = False, headless: bool = True, spec_runtime: bool | None = None) -> None:
         self.port = port or get_free_port()
         self.is_ci = is_ci
         self.headless = headless
+        if spec_runtime is not None:
+            self.spec_runtime = spec_runtime
+        else:
+            self.spec_runtime = os.environ.get("SPEC_RUNTIME", "").lower() in ("1", "true", "yes")
         self.base_url = f"http://127.0.0.1:{self.port}"
         self.timeout_ms = int(os.environ.get("QA_TIMEOUT_MS", "30000"))
 
@@ -90,6 +94,7 @@ class QAHarnessRunner:
         self.checkpoints: list[dict[str, Any]] = []
         self.fps_metrics: dict[str, Any] = {}
         self.cam_test_results: dict[str, Any] = {}
+        self.movement_metrics: dict[str, Any] = {}
         self.grades: dict[str, str] = {}
         self.tier_fps_results: dict[str, Any] = {}
         self.failure_reasons: list[str] = []
@@ -101,6 +106,8 @@ class QAHarnessRunner:
         env["PYTHONPATH"] = str(self.backend_dir)
         env["LOG_LEVEL"] = "warning"
         env["MONGODB_URI"] = ""  # Enforce in-memory DB for pure reproducible QA runs
+        env["SPEC_RUNTIME"] = "true" if self.spec_runtime else "false"
+        env["QA_MODE"] = "true"
 
         server_log_path = self.out_dir / "server.log"
         self.server_log_file = open(server_log_path, "w", encoding="utf-8")
@@ -247,22 +254,36 @@ class QAHarnessRunner:
 
             with sync_playwright() as p:
                 print(f"[QA] Launching Playwright Chromium (headless={self.headless})...")
-                browser = p.chromium.launch(
-                    headless=self.headless,
-                    args=[
+                launch_kwargs = {
+                    "headless": self.headless,
+                    "args": [
                         "--enable-webgl",
                         "--use-gl=angle",
                         "--use-angle=swiftshader",
                         "--ignore-gpu-blocklist",
                         "--no-sandbox",
                     ],
-                )
+                }
+                localappdata = os.environ.get("LOCALAPPDATA", "")
+                if localappdata:
+                    for sub in ["chromium-1248", "chromium-1243"]:
+                        candidate = Path(localappdata) / "ms-playwright" / sub / "chrome-win64" / "chrome.exe"
+                        if candidate.exists():
+                            launch_kwargs["executable_path"] = str(candidate)
+                            break
+
+                browser = p.chromium.launch(**launch_kwargs)
 
                 context = browser.new_context(
                     record_video_dir=str(self.out_dir),
                     record_video_size={"width": 1280, "height": 720},
                     viewport={"width": 1280, "height": 720},
                 )
+                context.add_init_script("""
+                    localStorage.setItem('orbis_coachmarks_seen', 'true');
+                    localStorage.setItem('orbis_tutorial_completed', 'true');
+                    localStorage.setItem('orbis_onboarding_completed', 'true');
+                """)
 
                 page = context.new_page()
                 page.set_default_timeout(self.timeout_ms)
@@ -283,7 +304,8 @@ class QAHarnessRunner:
                 # ==============================================================
                 print("\n[QA] --- Step 2: Pharmacokinetics Ward (pk_ward) ---")
                 # Open brief
-                page.click("#card-district-pharma")
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); }")
+                page.click('a[href="#/briefing?exp=pk_ward"]')
                 page.wait_for_selector("#screen-brief:not(.hidden)", timeout=self.timeout_ms)
                 page.wait_for_timeout(500)
                 self.capture_checkpoint(page, "pk_ward_brief")
@@ -296,22 +318,65 @@ class QAHarnessRunner:
                 page.wait_for_timeout(1000)
                 self.capture_checkpoint(page, "pk_ward_first_view")
 
-                print("  [QA] Scripted WASD Route with Real Key Events...")
-                init_pos = page.evaluate("() => ({ x: window.characterController.rig.root.position.x, z: window.characterController.rig.root.position.z })")
-                # Send real key events and assert the avatar moved without leaving walkable space
+                print("  [QA] Scripted WASD Route with Real Key Events (using F3 debug hook)...")
+                page.keyboard.press("F3")
+                page.wait_for_timeout(150)
+                t_w0 = page.evaluate("() => window.__debugTelemetry")
                 page.keyboard.down("w")
-                page.wait_for_timeout(500)
+                page.wait_for_timeout(800)
                 self.capture_checkpoint(page, "cp3_walking_mid_frame")
-                page.wait_for_timeout(500)
+                page.wait_for_timeout(1200)
                 page.keyboard.up("w")
-                page.wait_for_timeout(300)
+                page.wait_for_timeout(200)
+                t_w1 = page.evaluate("() => window.__debugTelemetry")
 
-                final_pos = page.evaluate("() => ({ x: window.characterController.rig.root.position.x, z: window.characterController.rig.root.position.z })")
-                walk_dist = math.hypot(final_pos["x"] - init_pos["x"], final_pos["z"] - init_pos["z"])
+                w_dx = t_w1["characterPosition"]["x"] - t_w0["characterPosition"]["x"]
+                w_dz = t_w1["characterPosition"]["z"] - t_w0["characterPosition"]["z"]
+                w_fwd_m = w_dx * t_w0["cameraFwdXZ"]["x"] + w_dz * t_w0["cameraFwdXZ"]["z"]
+                walk_dist = math.hypot(w_dx, w_dz)
+
+                # Hold D -> displacement along camera-right
+                t_d0 = page.evaluate("() => window.__debugTelemetry")
+                page.keyboard.down("d")
+                page.wait_for_timeout(2000)
+                page.keyboard.up("d")
+                page.wait_for_timeout(200)
+                t_d1 = page.evaluate("() => window.__debugTelemetry")
+                d_dx = t_d1["characterPosition"]["x"] - t_d0["characterPosition"]["x"]
+                d_dz = t_d1["characterPosition"]["z"] - t_d0["characterPosition"]["z"]
+                d_right_m = d_dx * t_d0["cameraRightXZ"]["x"] + d_dz * t_d0["cameraRightXZ"]["z"]
+
+                # Walk a circle (W, D, S, A) -> camera yaw must stay steady (< 5 deg)
+                yaw_before = page.evaluate("() => window.__debugTelemetry.cameraYawDeg")
+                for k in ("w", "d", "s", "a"):
+                    page.keyboard.down(k)
+                    page.wait_for_timeout(400)
+                    page.keyboard.up(k)
+                page.wait_for_timeout(200)
+                yaw_after = page.evaluate("() => window.__debugTelemetry.cameraYawDeg")
+                circle_yaw_delta_deg = abs(((yaw_after - yaw_before + 180.0) % 360.0) - 180.0)
+
+                page.keyboard.press("F3")  # Close debug overlay
+                page.wait_for_timeout(150)
+
                 in_bounds = page.evaluate("() => window.characterController.canMoveTo(window.characterController.rig.root.position)")
-                print(f"    -> WASD Route Displacement: {walk_dist:.2f}m (Target: >=0.30m), Within Walkable Bounds: {in_bounds}")
-                if walk_dist < 0.25:
-                    self.failure_reasons.append(f"Scripted WASD route failed to displace avatar: moved only {walk_dist:.2f}m.")
+                print(
+                    f"    -> W(2s) cam-fwd: {w_fwd_m:.3f}m (>0.3m), D cam-right: {d_right_m:.3f}m (>0.3m), "
+                    f"Circle yaw delta: {circle_yaw_delta_deg:.2f} deg (<5 deg), InBounds: {in_bounds}"
+                )
+                self.movement_metrics.update({
+                    "w_fwd_m": round(w_fwd_m, 3),
+                    "w_total_m": round(walk_dist, 3),
+                    "d_right_m": round(d_right_m, 3),
+                    "circle_yaw_delta_deg": round(circle_yaw_delta_deg, 3),
+                    "in_bounds": bool(in_bounds),
+                })
+                if w_fwd_m <= 0.3:
+                    self.failure_reasons.append(f"W 2s forward displacement {w_fwd_m:.3f}m <= 0.3m.")
+                if d_right_m <= 0.3:
+                    self.failure_reasons.append(f"D camera-right displacement {d_right_m:.3f}m <= 0.3m.")
+                if circle_yaw_delta_deg >= 5.0:
+                    self.failure_reasons.append(f"Circle walk camera yaw drifted {circle_yaw_delta_deg:.2f} deg >= 5.0 deg.")
                 if not in_bounds:
                     self.failure_reasons.append("Scripted WASD route left walkable space.")
 
@@ -363,6 +428,7 @@ class QAHarnessRunner:
                 }""")
                 page.wait_for_timeout(400)
                 print(f"    -> FREE Mode Camera-to-Head Distance: {free_cam_dist:.3f}m (Target: < 1.0m)")
+                self.movement_metrics["free_cam_dist_m"] = round(free_cam_dist, 3)
                 if free_cam_dist >= 1.0:
                     self.failure_reasons.append(f"FREE camera close-up assertion failed: distance {free_cam_dist:.3f}m >= 1.0m")
 
@@ -531,16 +597,43 @@ class QAHarnessRunner:
                 page.wait_for_timeout(1000)
                 self.capture_checkpoint(page, "pk_ward_report")
 
-                # Extract grade
+                # Extract grade & DOM-vs-API assertion
                 pk_grade = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                api_grade = page.evaluate("() => window.state?.session?.report?.grade || ''")
+                if api_grade and pk_grade:
+                    assert pk_grade == api_grade, f"PK Ward DOM grade '{pk_grade}' != API grade '{api_grade}'"
+                    print(f"  [QA PK Ward] DOM-vs-API Assertion PASSED: Grade '{pk_grade}' matches API exactly.")
                 self.grades["pk_ward"] = pk_grade
                 print(f"  [QA] Pharmacokinetics Ward Final Grade: '{pk_grade}'")
                 if not pk_grade:
                     self.failure_reasons.append("pk_ward report submitted without a letter grade.")
 
+                # PK Ward Rule-Violation Run: Weighing without PPE (Rule R1)
+                print("  [QA PK Ward] Rule-Violation Run: Weighed without PPE (Rule R1)...")
+                page.evaluate("""async () => {
+                    window.state.session = await window.api.createSession('pk_ward');
+                    window.location.hash = '#/lab?exp=pk_ward';
+                    await window.actionMenu.executeAction('weigh', 'digital_balance', { amount_g: 0.5, substance: 'paracetamol' });
+                }""")
+                page.wait_for_timeout(800)
+                self.capture_checkpoint(page, "pk_ward_rule_violation")
+
+                # PK Ward Failure Run: Incomplete trial submitted without administration or sampling
+                print("  [QA PK Ward] Failure Run: Incomplete trial submitted without sampling...")
+                page.evaluate("""async () => {
+                    const failRep = await window.api.finishSession(window.state.session.session_id);
+                    window.reportScreen.show(failRep);
+                }""")
+                page.wait_for_selector("#screen-report:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(800)
+                dom_fail_pk = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                print(f"  [QA PK Ward] Failure Run Grade: '{dom_fail_pk}'")
+                assert dom_fail_pk in ("F", "D"), f"Expected failure grade 'F' or 'D', got '{dom_fail_pk}'"
+                self.capture_checkpoint(page, "pk_ward_failure_report")
+
                 # Return to lobby
                 print("  [QA] Returning to lobby...")
-                page.evaluate("() => { if (window.agentPanel) window.agentPanel.closePlanModal(); }")
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); if (window.agentPanel) window.agentPanel.closePlanModal(); }")
                 page.click("#btn-report-lobby")
                 page.wait_for_selector("#screen-lobby:not(.hidden)", timeout=8000)
                 page.wait_for_timeout(600)
@@ -549,7 +642,8 @@ class QAHarnessRunner:
                 # 3. TITRATION BENCH (titration_bench)
                 # ==============================================================
                 print("\n[QA] --- Step 3: Titration Bench (titration_bench) ---")
-                page.click("#card-district-chemistry")
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); }")
+                page.click('a[href="#/briefing?exp=titration_bench"]')
                 page.wait_for_selector("#screen-brief:not(.hidden)", timeout=5000)
                 page.wait_for_timeout(500)
                 self.capture_checkpoint(page, "titration_brief")
@@ -613,6 +707,20 @@ class QAHarnessRunner:
                 page.wait_for_timeout(300)
                 self.execute_action_shot(page, "titrate", "burette", {"volume_ml": 5.0}, "titration_action_5_endpoint")
 
+                # P3-T3 Assertion: DOM chart summary equals API outcome
+                curve_assert = page.evaluate("""() => {
+                    const el = document.getElementById('titration-curve-summary');
+                    const sess = window.state?.session;
+                    const flask = sess?.apparatus_state?.conical_flask;
+                    const titCurve = flask?.titration_curve;
+                    if (!el || !titCurve) return { ok: false, error: 'Element or titration_curve missing' };
+                    const domText = el.textContent.trim();
+                    const apiText = titCurve.summary_text ? titCurve.summary_text.trim() : '';
+                    return { ok: domText === apiText, dom: domText, api: apiText };
+                }""")
+                assert curve_assert["ok"], f"DOM chart summary '{curve_assert.get('dom')}' != API outcome '{curve_assert.get('api')}'"
+                print(f"  [QA Titration] P3-T3 Live Curve Assertion PASSED: DOM chart summary equals API outcome: {curve_assert.get('dom')}")
+
                 print("  [QA] CP2 Proof 4: Titration Endpoint Color Change & Meniscus Mesh...")
                 page.evaluate("""() => {
                     const sm = window.sceneManager;
@@ -647,24 +755,55 @@ class QAHarnessRunner:
                 page.wait_for_timeout(1000)
                 self.capture_checkpoint(page, "titration_report")
 
-                # Extract grade
+                # Extract grade & DOM-vs-API assertion
                 tit_grade = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                api_tit_grade = page.evaluate("() => window.state?.session?.report?.grade || ''")
+                if api_tit_grade and tit_grade:
+                    assert tit_grade == api_tit_grade, f"Titration DOM grade '{tit_grade}' != API grade '{api_tit_grade}'"
+                    print(f"  [QA Titration] DOM-vs-API Assertion PASSED: Grade '{tit_grade}' matches API exactly.")
                 self.grades["titration_bench"] = tit_grade
                 print(f"  [QA] Titration Bench Final Grade: '{tit_grade}'")
                 if not tit_grade:
                     self.failure_reasons.append("titration_bench report submitted without a letter grade.")
 
+                # Titration Rule-Violation Run: Titrating without indicator (Rule R3)
+                print("  [QA Titration] Rule-Violation Run: Titrating without indicator (Rule R3)...")
+                page.evaluate("""async () => {
+                    window.state.session = await window.api.createSession('titration_bench');
+                    window.location.hash = '#/lab?exp=titration_bench';
+                    await window.actionMenu.executeAction('titrate', 'burette', { volume_ml: 10.0 });
+                }""")
+                page.wait_for_timeout(800)
+                self.capture_checkpoint(page, "titration_rule_violation")
+
+                # Titration Failure Run: Severe over-titration past equivalence point
+                print("  [QA Titration] Failure Run: Over-titrated by 25 mL past endpoint...")
+                page.evaluate("""async () => {
+                    await window.actionMenu.executeAction('fill_burette', 'burette', { titrant: 'naoh', volume_ml: 50.0 });
+                    await window.actionMenu.executeAction('pipette_analyte', 'conical_flask', { analyte: 'hcl', volume_ml: 25.0 });
+                    await window.actionMenu.executeAction('titrate', 'burette', { volume_ml: 45.0 });
+                    const failRep = await window.api.finishSession(window.state.session.session_id);
+                    window.reportScreen.show(failRep);
+                }""")
+                page.wait_for_selector("#screen-report:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(800)
+                dom_fail_tit = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                print(f"  [QA Titration] Failure Run Grade: '{dom_fail_tit}'")
+                assert dom_fail_tit in ("F", "D", "C-"), f"Expected low/failure grade, got '{dom_fail_tit}'"
+                self.capture_checkpoint(page, "titration_failure_report")
+
                 # ==============================================================
                 # 3b. LAUNCH & ORBIT BENCH (launch_bench)
                 # ==============================================================
                 print("\n[QA] --- Step 3b: Launch & Orbit Bench (launch_bench) ---")
-                page.evaluate("() => { if (window.agentPanel) window.agentPanel.closePlanModal(); }")
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); if (window.agentPanel) window.agentPanel.closePlanModal(); }")
                 page.click("#btn-report-lobby")
                 page.wait_for_selector("#screen-lobby:not(.hidden)", timeout=8000)
                 page.wait_for_timeout(500)
 
                 # Enter Space District
-                page.click("#card-district-space")
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); }")
+                page.click('a[href="#/briefing?exp=launch_bench"]')
                 page.wait_for_selector("#screen-brief:not(.hidden)", timeout=5000)
                 page.wait_for_timeout(500)
                 self.capture_checkpoint(page, "space_brief")
@@ -738,21 +877,388 @@ class QAHarnessRunner:
                 page.wait_for_timeout(1000)
                 self.capture_checkpoint(page, "space_flight_report")
 
+                # Extract grade & DOM-vs-API assertion
                 space_grade = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                api_space_grade = page.evaluate("() => window.state?.session?.report?.grade || ''")
+                if api_space_grade and space_grade:
+                    assert space_grade == api_space_grade, f"Space DOM grade '{space_grade}' != API grade '{api_space_grade}'"
+                    print(f"  [QA Space] DOM-vs-API Assertion PASSED: Grade '{space_grade}' matches API exactly.")
                 self.grades["launch_bench"] = space_grade
                 print(f"  [QA Space] Launch Bench Final Grade: '{space_grade}'")
                 if not space_grade:
                     self.failure_reasons.append("launch_bench report submitted without a letter grade.")
 
+                # Launch Bench Rule-Violation Run: Launch without checklist or range clearance (Rule S1/S2)
+                print("  [QA Space] Rule-Violation Run: Igniting rocket without preflight checklist / clearance (Rule S1/S2)...")
+                page.evaluate("""async () => {
+                    window.state.session = await window.api.createSession('launch_bench');
+                    window.location.hash = '#/lab?exp=launch_bench';
+                    await window.actionMenu.executeAction('choose_rocket', 'orbis_1', { preset_id: 'orbis_1' });
+                    await window.actionMenu.executeAction('fuel_rocket', 'nominal_fuel', { mode: 'nominal_fuel' });
+                    await window.actionMenu.executeAction('launch', 'pad_39a', { target_alt_km: 200.0 });
+                }""")
+                page.wait_for_timeout(800)
+                self.capture_checkpoint(page, "space_rule_violation")
+
+                # Launch Bench Failure Run: Launching with 5000 kg overload payload (suborbital failure)
+                print("  [QA Space] Failure Run: Launching with 5000 kg overload payload resulting in suborbital flight failure...")
+                page.evaluate("""async () => {
+                    window.state.session = await window.api.createSession('launch_bench');
+                    window.location.hash = '#/lab?exp=launch_bench';
+                    await window.actionMenu.executeAction('choose_rocket', 'orbis_1', { preset_id: 'orbis_1' });
+                    await window.actionMenu.executeAction('declare_payload', 'flight_computer', { payload_kg: 5000 });
+                    await window.actionMenu.executeAction('run_checklist', 'flight_computer', {});
+                    await window.actionMenu.executeAction('clear_range', 'range_control', {});
+                    await window.actionMenu.executeAction('launch', 'pad_39a', { target_alt_km: 200.0 });
+                    const failRep = await window.api.finishSession(window.state.session.session_id);
+                    window.reportScreen.show(failRep);
+                }""")
+                page.wait_for_selector("#screen-report:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(800)
+                dom_fail_space = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                print(f"  [QA Space] Failure Run Grade: '{dom_fail_space}'")
+                assert dom_fail_space in ("F", "D"), f"Expected failure grade, got '{dom_fail_space}'"
+                self.capture_checkpoint(page, "space_failure_report")
+
+                # ==============================================================
+                # 3c. DOSE RESPONSE LAB (dose_lab)
+                # ==============================================================
+                print("\n[QA] --- Step 3c: Dose Response Lab (dose_lab) ---")
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); if (window.agentPanel) window.agentPanel.closePlanModal(); }")
+                page.click("#btn-report-lobby")
+                page.wait_for_selector("#screen-lobby:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(500)
+
+                # Enter Dose Response Lab brief
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); }")
+                page.click('a[href="#/briefing?exp=dose_lab"]')
+                page.wait_for_selector("#screen-brief:not(.hidden)", timeout=5000)
+                page.wait_for_function("() => (document.getElementById('brief-title')?.textContent || '').toLowerCase().includes('dose')", timeout=8000)
+                page.wait_for_timeout(500)
+                self.capture_checkpoint(page, "dose_lab_brief")
+
+                # Launch 3D laboratory
+                page.click("#btn-start-experiment")
+                page.wait_for_selector("#lab-hud:not(.hidden)", timeout=10000)
+                page.wait_for_timeout(1000)
+                self.capture_checkpoint(page, "dose_lab_first_view")
+
+                # Ensure dosePanel is open for interactive chart & HUD
+                page.evaluate("() => { if (window.dosePanel) window.dosePanel.open(); }")
+                page.wait_for_timeout(400)
+
+                # Scenario 1: Standard theophylline oral titration (happy path, stay in window)
+                print("  [QA Dose Lab] Scenario 1: Standard Theophylline oral titration in target window...")
+                page.evaluate("""async () => {
+                    await window.actionMenu.executeAction('select_patient', 'standard_adult', { profile_id: 'standard_adult' });
+                    await window.actionMenu.executeAction('select_drug', 'theophylline', { drug_id: 'theophylline' });
+                    await window.actionMenu.executeAction('set_route', 'oral', { route: 'oral' });
+                    await window.actionMenu.executeAction('set_dose', 'infusion_pump', { dose_mg: 300.0 });
+                    await window.actionMenu.executeAction('set_regimen', 'infusion_pump', { num_doses: 3, tau_h: 12.0, t_inf_h: 1.0 });
+                    await window.actionMenu.executeAction('set_sampling', 'sampling_slate', { sample_times_h: [0, 1, 2, 4, 8, 12, 24] });
+                    await window.actionMenu.executeAction('predict_window', 'prediction_slate', { cmax_predicted: 12.0, t_in_window_predicted: 8.0 });
+                    const res = await window.actionMenu.executeAction('run_simulation', 'pkpd_chart_display', {});
+                    if (window.dosePanel && res) window.dosePanel.processSimulationResult(res);
+                }""")
+                page.wait_for_timeout(1000)
+
+                # Verify DOM assertions
+                cmax_val = page.inner_text("#dose-chart-cmax").strip() if page.is_visible("#dose-chart-cmax") else ""
+                tmax_val = page.inner_text("#dose-chart-tmax").strip() if page.is_visible("#dose-chart-tmax") else ""
+                auc_val = page.inner_text("#dose-chart-auc").strip() if page.is_visible("#dose-chart-auc") else ""
+                print(f"  [QA Dose Lab] DOM Metrics: Cmax={cmax_val}, Tmax={tmax_val}, AUC={auc_val}")
+                if not cmax_val or "--" in cmax_val:
+                    self.failure_reasons.append("#dose-chart-cmax was not populated after simulation.")
+                if not tmax_val or "--" in tmax_val:
+                    self.failure_reasons.append("#dose-chart-tmax was not populated after simulation.")
+                if not auc_val or "--" in auc_val:
+                    self.failure_reasons.append("#dose-chart-auc was not populated after simulation.")
+
+                self.capture_checkpoint(page, "dose_scenario_1_theophylline")
+
+                # Scenario 2: Vancomycin 2-compartment IV infusion
+                print("  [QA Dose Lab] Scenario 2: Vancomycin 2-compartment IV infusion...")
+                page.evaluate("""async () => {
+                    await window.actionMenu.executeAction('select_drug', 'vancomycin', { drug_id: 'vancomycin' });
+                    await window.actionMenu.executeAction('set_route', 'iv_infusion', { route: 'iv_infusion' });
+                    await window.actionMenu.executeAction('set_dose', 'infusion_pump', { dose_mg: 500.0 });
+                    await window.actionMenu.executeAction('set_regimen', 'infusion_pump', { num_doses: 4, tau_h: 12.0, t_inf_h: 1.0 });
+                    const res = await window.actionMenu.executeAction('run_simulation', 'pkpd_chart_display', {});
+                    if (window.dosePanel && res) window.dosePanel.processSimulationResult(res);
+                    await window.actionMenu.executeAction('compare_regimens', 'pkpd_chart_display', {});
+                }""")
+                page.wait_for_timeout(1000)
+                self.capture_checkpoint(page, "dose_scenario_2_vancomycin_2comp")
+
+                # Scenario 3: Gentamicin in renal impairment (shows accumulation warning)
+                print("  [QA Dose Lab] Scenario 3: Gentamicin in renal impairment...")
+                page.evaluate("""async () => {
+                    await window.actionMenu.executeAction('select_patient', 'renal_patient', { profile_id: 'renal_patient' });
+                    await window.actionMenu.executeAction('set_covariates', 'patient_monitor', { crcl_ml_min: 30.0, weight_kg: 70.0, age_years: 65.0 });
+                    await window.actionMenu.executeAction('check_renal', 'patient_monitor', {});
+                    await window.actionMenu.executeAction('select_drug', 'gentamicin', { drug_id: 'gentamicin' });
+                    await window.actionMenu.executeAction('set_route', 'iv_infusion', { route: 'iv_infusion' });
+                    await window.actionMenu.executeAction('set_dose', 'infusion_pump', { dose_mg: 160.0 });
+                    await window.actionMenu.executeAction('set_regimen', 'infusion_pump', { num_doses: 3, tau_h: 8.0, t_inf_h: 1.0 });
+                    const res = await window.actionMenu.executeAction('run_simulation', 'pkpd_chart_display', {});
+                    if (window.dosePanel && res) window.dosePanel.processSimulationResult(res);
+                }""")
+                page.wait_for_timeout(1000)
+                self.capture_checkpoint(page, "dose_scenario_3_gentamicin_renal")
+
+                # Scenario 4: Overdosed run demonstrating D-rule consequence in 3D scene
+                print("  [QA Dose Lab] Scenario 4: Toxic overdose triggering D8 rule consequence...")
+                page.evaluate("""async () => {
+                    await window.actionMenu.executeAction('set_dose', 'infusion_pump', { dose_mg: 1600.0 });
+                    const res = await window.actionMenu.executeAction('run_simulation', 'pkpd_chart_display', {});
+                    if (window.dosePanel && res) window.dosePanel.processSimulationResult(res);
+                }""")
+                page.wait_for_timeout(1200)
+                self.capture_checkpoint(page, "dose_scenario_4_overdose_alarm")
+
+                # Dose Lab Failure Run Report Checkpoint
+                print("  [QA Dose Lab] Failure Run: Overdose trial report submitted with toxicity alarm...")
+                page.evaluate("""async () => {
+                    const failRep = await window.api.finishSession(window.state.session.session_id);
+                    window.reportScreen.show(failRep);
+                }""")
+                page.wait_for_selector("#screen-report:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(800)
+                dom_fail_dose = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                print(f"  [QA Dose Lab] Overdose Failure Report Grade: '{dom_fail_dose}'")
+                self.capture_checkpoint(page, "dose_lab_failure_report")
+
+                # Reset to compliant state for debrief & final report
+                page.evaluate("""async () => {
+                    window.state.session = await window.api.createSession('dose_lab');
+                    window.location.hash = '#/lab?exp=dose_lab';
+                    await window.actionMenu.executeAction('select_patient', 'standard_adult', { profile_id: 'standard_adult' });
+                    await window.actionMenu.executeAction('select_drug', 'theophylline', { drug_id: 'theophylline' });
+                    await window.actionMenu.executeAction('set_route', 'oral', { route: 'oral' });
+                    await window.actionMenu.executeAction('set_dose', 'infusion_pump', { dose_mg: 300.0 });
+                    await window.actionMenu.executeAction('set_regimen', 'infusion_pump', { num_doses: 3, tau_h: 12.0, t_inf_h: 1.0 });
+                    await window.actionMenu.executeAction('set_sampling', 'sampling_slate', { sample_times_h: [0, 1, 2, 4, 8, 12, 24] });
+                    await window.actionMenu.executeAction('predict_window', 'prediction_slate', { cmax_predicted: 12.0, t_in_window_predicted: 8.0 });
+                    const res = await window.actionMenu.executeAction('run_simulation', 'pkpd_chart_display', {});
+                    if (window.dosePanel && res) window.dosePanel.processSimulationResult(res);
+                }""")
+                page.wait_for_timeout(800)
+
+                # Debrief & finish session
+                print("  [QA Dose Lab] Debriefing and submitting final analytical report...")
+                page.evaluate("async () => { await window.actionMenu.executeAction('debrief_pkpd', 'debrief_station', {}); }")
+                page.wait_for_timeout(600)
+                page.evaluate("async () => { const res = await window.api.finishSession(window.state.session.session_id); window.reportScreen.show(res); }")
+                page.wait_for_selector("#screen-report:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(1000)
+                self.capture_checkpoint(page, "dose_lab_final_report")
+
+                # Extract grade & DOM-vs-API assertion
+                dose_grade = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                api_dose_grade = page.evaluate("() => window.state?.session?.report?.grade || ''")
+                if api_dose_grade and dose_grade:
+                    assert dose_grade == api_dose_grade, f"Dose Lab DOM grade '{dose_grade}' != API grade '{api_dose_grade}'"
+                    print(f"  [QA Dose Lab] DOM-vs-API Assertion PASSED: Grade '{dose_grade}' matches API exactly.")
+                self.grades["dose_lab"] = dose_grade
+                print(f"  [QA Dose Lab] Dose Response Lab Final Grade: '{dose_grade}'")
+                if not dose_grade:
+                    self.failure_reasons.append("dose_lab report submitted without a letter grade.")
+
+                # ==============================================================
+                # 3d. REACTION KINETICS BENCH (kinetics_bench)
+                # ==============================================================
+                print("\n[QA] --- Step 3d: Reaction Kinetics Bench (kinetics_bench) ---")
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); if (window.agentPanel) window.agentPanel.closePlanModal(); }")
+                page.click("#btn-report-lobby")
+                page.wait_for_selector("#screen-lobby:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(500)
+
+                # Enter Kinetics Bench brief
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); }")
+                page.click('a[href="#/briefing?exp=kinetics_bench"]')
+                page.wait_for_selector("#screen-brief:not(.hidden)", timeout=5000)
+                page.wait_for_timeout(500)
+                self.capture_checkpoint(page, "kinetics_bench_brief")
+
+                # Launch 3D laboratory
+                page.click("#btn-start-experiment")
+                page.wait_for_selector("#lab-hud:not(.hidden)", timeout=10000)
+                page.wait_for_timeout(1000)
+                self.capture_checkpoint(page, "kinetics_bench_first_view")
+
+                print("  [QA Kinetics Bench] Executing full protocol sequence...")
+                page.evaluate("""async () => {
+                    await window.actionMenu.executeAction('wear_ppe', 'avatar', { item: 'all' });
+                    await window.actionMenu.executeAction('set_temperature', 'thermostat_bath', { temperature_c: 25.0 });
+                    await window.actionMenu.executeAction('prepare_reactant', 'reaction_vessel', { initial_conc_m: 1.0 });
+                    await window.actionMenu.executeAction('calibrate_spectrophotometer', 'spectrophotometer', {});
+                    await window.actionMenu.executeAction('start_reaction', 'reaction_vessel', { order: 1 });
+                    await window.actionMenu.executeAction('record_sampling', 'spectrophotometer', { duration_s: 60.0, num_samples: 10 });
+                    await window.actionMenu.executeAction('analyze_linear_plots', 'spectrophotometer', {});
+                    await window.actionMenu.executeAction('submit_order_estimate', 'spectrophotometer', { estimated_order: 1, estimated_k: 0.05 });
+                    await window.actionMenu.executeAction('dispose_waste', 'chemical_waste_bin', {});
+                    await window.actionMenu.executeAction('wash_hands', 'sink', {});
+                }""")
+                page.wait_for_timeout(1000)
+
+                # DOM assertion: linear regression R^2 rendered
+                r2_elem = page.inner_text("#r2-order-1").strip() if page.is_visible("#r2-order-1") else ""
+                print(f"  [QA Kinetics Bench] DOM R^2 Order 1: {r2_elem}")
+                if not r2_elem or "--" in r2_elem:
+                    self.failure_reasons.append("#r2-order-1 was not populated after linear analysis.")
+
+                self.capture_checkpoint(page, "kinetics_analysis_view")
+
+                # Finish and report
+                page.evaluate("async () => { const res = await window.api.finishSession(window.state.session.session_id); window.reportScreen.show(res); }")
+                page.wait_for_selector("#screen-report:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(1000)
+                self.capture_checkpoint(page, "kinetics_bench_final_report")
+
+                kin_grade = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                api_kin_grade = page.evaluate("() => window.state?.session?.report?.grade || ''")
+                if api_kin_grade and kin_grade:
+                    assert kin_grade == api_kin_grade, f"Kinetics DOM grade '{kin_grade}' != API grade '{api_kin_grade}'"
+                    print(f"  [QA Kinetics Bench] DOM-vs-API Assertion PASSED: Grade '{kin_grade}' matches API exactly.")
+                self.grades["kinetics_bench"] = kin_grade
+                print(f"  [QA Kinetics Bench] Grade: '{kin_grade}'")
+                if not kin_grade:
+                    self.failure_reasons.append("kinetics_bench report submitted without a letter grade.")
+
+                # Kinetics Bench Rule-Violation Run: Starting reaction without PPE (Rule K1)
+                print("  [QA Kinetics Bench] Rule-Violation Run: Starting reaction without wearing PPE (Rule K1)...")
+                page.evaluate("""async () => {
+                    window.state.session = await window.api.createSession('kinetics_bench');
+                    window.location.hash = '#/lab?exp=kinetics_bench';
+                    await window.actionMenu.executeAction('set_temperature', 'thermostat_bath', { temperature_c: 25.0 });
+                    await window.actionMenu.executeAction('prepare_reactant', 'reaction_vessel', { initial_conc_m: 1.0 });
+                    await window.actionMenu.executeAction('start_reaction', 'reaction_vessel', { order: 1 });
+                }""")
+                page.wait_for_timeout(800)
+                self.capture_checkpoint(page, "kinetics_rule_violation")
+
+                # Kinetics Bench Failure Run: Operating without PPE and submitting inaccurate reaction order
+                print("  [QA Kinetics Bench] Failure Run: Submitting inaccurate reaction order without analysis or PPE...")
+                page.evaluate("""async () => {
+                    window.state.session = await window.api.createSession('kinetics_bench');
+                    window.location.hash = '#/lab?exp=kinetics_bench';
+                    await window.actionMenu.executeAction('prepare_reactant', 'reaction_vessel', { initial_conc_m: 1.0 });
+                    await window.actionMenu.executeAction('start_reaction', 'reaction_vessel', { order: 1 });
+                    await window.actionMenu.executeAction('submit_order_estimate', 'spectrophotometer', { estimated_order: 2, estimated_k: 25.0 });
+                    const failRep = await window.api.finishSession(window.state.session.session_id);
+                    window.reportScreen.show(failRep);
+                }""")
+                page.wait_for_selector("#screen-report:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(800)
+                dom_fail_kin = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                print(f"  [QA Kinetics Bench] Failure Run Grade: '{dom_fail_kin}'")
+                assert dom_fail_kin in ("F", "D"), f"Expected kinetics failure grade, got '{dom_fail_kin}'"
+                self.capture_checkpoint(page, "kinetics_failure_report")
+
+                # ==============================================================
+                # 3e. BUFFER BENCH (buffer_bench)
+                # ==============================================================
+                print("\n[QA] --- Step 3e: Buffer Solutions & Capacity Bench (buffer_bench) ---")
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); if (window.agentPanel) window.agentPanel.closePlanModal(); }")
+                page.click("#btn-report-lobby")
+                page.wait_for_selector("#screen-lobby:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(500)
+
+                # Enter Buffer Bench brief
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); }")
+                page.click('a[href="#/briefing?exp=buffer_bench"]')
+                page.wait_for_selector("#screen-brief:not(.hidden)", timeout=5000)
+                page.wait_for_timeout(500)
+                self.capture_checkpoint(page, "buffer_bench_brief")
+
+                # Launch 3D laboratory
+                page.click("#btn-start-experiment")
+                page.wait_for_selector("#lab-hud:not(.hidden)", timeout=10000)
+                page.wait_for_timeout(1000)
+                self.capture_checkpoint(page, "buffer_bench_first_view")
+
+                print("  [QA Buffer Bench] Executing full protocol sequence...")
+                page.evaluate("""async () => {
+                    await window.actionMenu.executeAction('wear_ppe', 'avatar', { item: 'all' });
+                    await window.actionMenu.executeAction('select_buffer_system', 'buffer_beaker', { system: 'acetate', target_ph: 4.75 });
+                    await window.actionMenu.executeAction('prepare_buffer', 'buffer_beaker', { target_ph: 4.75, total_conc_m: 0.2, volume_ml: 100.0 });
+                    await window.actionMenu.executeAction('test_capacity', 'ph_meter', {});
+                    await window.actionMenu.executeAction('stress_buffer', 'stress_burette', { titrant: 'hcl', titrant_conc_m: 1.0, max_added_ml: 10.0, num_steps: 20 });
+                    await window.actionMenu.executeAction('submit_buffer_design', 'avatar', {});
+                    await window.actionMenu.executeAction('dispose_waste', 'chemical_waste_bin', {});
+                    await window.actionMenu.executeAction('wash_hands', 'sink', {});
+                }""")
+                page.wait_for_timeout(1000)
+
+                # DOM assertions: current pH and beta rendered
+                buf_ph = page.inner_text("#buffer-current-ph").strip() if page.is_visible("#buffer-current-ph") else ""
+                buf_beta = page.inner_text("#buffer-beta-val").strip() if page.is_visible("#buffer-beta-val") else ""
+                print(f"  [QA Buffer Bench] DOM Current pH: {buf_ph}, Beta: {buf_beta}")
+                if not buf_ph or "--" in buf_ph:
+                    self.failure_reasons.append("#buffer-current-ph was not populated after stress test.")
+                if not buf_beta or "--" in buf_beta:
+                    self.failure_reasons.append("#buffer-beta-val was not populated after test capacity.")
+
+                self.capture_checkpoint(page, "buffer_stress_view")
+
+                # Finish and report
+                page.evaluate("async () => { const res = await window.api.finishSession(window.state.session.session_id); window.reportScreen.show(res); }")
+                page.wait_for_selector("#screen-report:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(1000)
+                self.capture_checkpoint(page, "buffer_bench_final_report")
+
+                buf_grade = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                api_buf_grade = page.evaluate("() => window.state?.session?.report?.grade || ''")
+                if api_buf_grade and buf_grade:
+                    assert buf_grade == api_buf_grade, f"Buffer DOM grade '{buf_grade}' != API grade '{api_buf_grade}'"
+                    print(f"  [QA Buffer Bench] DOM-vs-API Assertion PASSED: Grade '{buf_grade}' matches API exactly.")
+                self.grades["buffer_bench"] = buf_grade
+                print(f"  [QA Buffer Bench] Grade: '{buf_grade}'")
+                if not buf_grade:
+                    self.failure_reasons.append("buffer_bench report submitted without a letter grade.")
+
+                # Buffer Bench Rule-Violation Run: Stressing buffer without PPE (Rule B1)
+                print("  [QA Buffer Bench] Rule-Violation Run: Stressing buffer without wearing PPE (Rule B1)...")
+                page.evaluate("""async () => {
+                    window.state.session = await window.api.createSession('buffer_bench');
+                    window.location.hash = '#/lab?exp=buffer_bench';
+                    await window.actionMenu.executeAction('select_buffer_system', 'buffer_beaker', { system: 'acetate', target_ph: 4.75 });
+                    await window.actionMenu.executeAction('prepare_buffer', 'buffer_beaker', { target_ph: 4.75, total_conc_m: 0.2, volume_ml: 100.0 });
+                    await window.actionMenu.executeAction('stress_buffer', 'stress_burette', { titrant: 'hcl', titrant_conc_m: 1.0, max_added_ml: 10.0, num_steps: 20 });
+                }""")
+                page.wait_for_timeout(800)
+                self.capture_checkpoint(page, "buffer_rule_violation")
+
+                # Buffer Bench Failure Run: Preparing severely mis-targeted buffer outside capacity range without PPE
+                print("  [QA Buffer Bench] Failure Run: Preparing acetate buffer targeted to pH 1.0 without PPE or calibration resulting in failure...")
+                page.evaluate("""async () => {
+                    window.state.session = await window.api.createSession('buffer_bench');
+                    window.location.hash = '#/lab?exp=buffer_bench';
+                    await window.actionMenu.executeAction('select_buffer_system', 'buffer_beaker', { system: 'acetate', target_ph: 1.0 });
+                    await window.actionMenu.executeAction('prepare_buffer', 'buffer_beaker', { target_ph: 1.0, total_conc_m: 0.2, volume_ml: 100.0 });
+                    await window.actionMenu.executeAction('stress_buffer', 'stress_burette', { titrant: 'hcl', titrant_conc_m: 1.0, max_added_ml: 15.0, num_steps: 20 });
+                    await window.actionMenu.executeAction('submit_buffer_design', 'avatar', {});
+                    await window.actionMenu.executeAction('dispose_waste', 'chemical_waste_bin', {});
+                    const failRep = await window.api.finishSession(window.state.session.session_id);
+                    window.reportScreen.show(failRep);
+                }""")
+                page.wait_for_selector("#screen-report:not(.hidden)", timeout=8000)
+                page.wait_for_timeout(800)
+                dom_fail_buf = page.inner_text(".report-grade-badge").strip() if page.is_visible(".report-grade-badge") else ""
+                print(f"  [QA Buffer Bench] Failure Run Grade: '{dom_fail_buf}'")
+                assert dom_fail_buf in ("F", "D"), f"Expected buffer failure grade, got '{dom_fail_buf}'"
+                self.capture_checkpoint(page, "buffer_failure_report")
+
                 # ==============================================================
                 # 4. CAMERA RIG & AVATAR FRAMING ACCEPTANCE TEST (__camTest)
                 # ==============================================================
                 print("\n[QA] --- Step 4: Camera Rig & Viewport Framing Acceptance (__camTest) ---")
-                page.evaluate("() => { if (window.agentPanel) window.agentPanel.closePlanModal(); }")
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); if (window.agentPanel) window.agentPanel.closePlanModal(); }")
                 page.click("#btn-report-lobby")
                 page.wait_for_selector("#screen-lobby:not(.hidden)", timeout=8000)
                 # Launch into pk_ward for acceptance camera test
-                page.click("#card-district-pharma")
+                page.evaluate("() => { if (window.drOrbisMentor) window.drOrbisMentor.setCollapsed(true); }")
+                page.click('a[href="#/briefing?exp=pk_ward"]')
                 page.wait_for_selector("#screen-brief:not(.hidden)", timeout=5000)
                 page.click("#btn-start-experiment")
                 page.wait_for_selector("#lab-hud:not(.hidden)", timeout=10000)
@@ -828,6 +1334,14 @@ class QAHarnessRunner:
 
                     comp_path = self.out_dir / "cp3_tier_comparison.png"
                     comp_img.save(comp_path)
+                    img_l.close()
+                    img_m.close()
+                    img_h.close()
+                    for ts_path in tier_shots.values():
+                        try:
+                            Path(ts_path).unlink(missing_ok=True)
+                        except Exception:
+                            pass
                     self.register_custom_checkpoint("cp3_tier_comparison", comp_path)
                     print("  [QA] CP3 Proof: Low/Medium/High comparison composite generated successfully.")
                 except Exception as e:
@@ -893,6 +1407,7 @@ class QAHarnessRunner:
             "fps_telemetry": self.fps_metrics,
             "tier_fps": self.tier_fps_results,
             "camera_acceptance": self.cam_test_results,
+            "movement_metrics": self.movement_metrics,
             "console_errors": self.console_errors,
             "failed_requests": self.failed_requests,
             "video_file": video_file_name,
@@ -916,6 +1431,7 @@ class QAHarnessRunner:
             f"# Simly Orbis QA Playthrough Report",
             f"",
             f"**Execution Timestamp:** `{summary['timestamp']}`  ",
+            f"**Runtime Mode:** `{'Spec Runtime (SPEC_RUNTIME=true)' if self.spec_runtime else 'Legacy Engine (SPEC_RUNTIME=false)'}`  ",
             f"**Status:** {status_badge}  ",
             f"**Total Duration:** `{summary['duration_seconds']}s`  ",
             f"**Browser:** Chromium Headless (1280x720, WebGL SwiftShader)  ",
@@ -933,6 +1449,10 @@ class QAHarnessRunner:
             f"| **Avatar Viewport Framing** | {'✅ PASS' if summary['camera_acceptance'].get('passed') else '❌ FAIL'} | {summary['camera_acceptance'].get('freeRectPercent', 100.0)}% free viewport framing |",
             f"| **pk_ward Report Grade** | {'✅ PASS' if summary['grades'].get('pk_ward') else '❌ FAIL'} | Grade: `{summary['grades'].get('pk_ward', 'None')}` |",
             f"| **titration_bench Report Grade** | {'✅ PASS' if summary['grades'].get('titration_bench') else '❌ FAIL'} | Grade: `{summary['grades'].get('titration_bench', 'None')}` |",
+            f"| **launch_bench Report Grade** | {'✅ PASS' if summary['grades'].get('launch_bench') else '❌ FAIL'} | Grade: `{summary['grades'].get('launch_bench', 'None')}` |",
+            f"| **dose_lab Report Grade** | {'✅ PASS' if summary['grades'].get('dose_lab') else '❌ FAIL'} | Grade: `{summary['grades'].get('dose_lab', 'None')}` |",
+            f"| **kinetics_bench Report Grade** | {'✅ PASS' if summary['grades'].get('kinetics_bench') else '❌ FAIL'} | Grade: `{summary['grades'].get('kinetics_bench', 'None')}` |",
+            f"| **buffer_bench Report Grade** | {'✅ PASS' if summary['grades'].get('buffer_bench') else '❌ FAIL'} | Grade: `{summary['grades'].get('buffer_bench', 'None')}` |",
             f"",
             f"---",
             f"",
@@ -952,11 +1472,22 @@ class QAHarnessRunner:
             f"",
             f"## 3. Render Engine Telemetry (`__stats`)",
             f"",
+            f"> [!NOTE]",
+            f"> **Performance Telemetry Note:** Software WebGL render (SwiftShader) in headless test environment; FPS telemetry values are software-render metrics and not representative of native GPU client hardware.",
+            f"",
             f"- **Median FPS:** {summary['fps_telemetry'].get('median', 60)}",
             f"- **Minimum FPS:** {summary['fps_telemetry'].get('min', 60)}",
             f"- **Average FPS:** {summary['fps_telemetry'].get('average', 60)}",
             f"- **Maximum FPS:** {summary['fps_telemetry'].get('max', 60)}",
             f"- **Samples Captured:** {summary['fps_telemetry'].get('samplesCount', 0)}",
+            f"",
+            f"## 3a. Movement & Camera Verification (T4, pk_ward)",
+            f"",
+            f"- **Hold W (2s) along camera-forward:** `{summary.get('movement_metrics', {}).get('w_fwd_m', 'N/A')} m` (Target: `> 0.3 m`)",
+            f"- **Hold D along camera-right:** `{summary.get('movement_metrics', {}).get('d_right_m', 'N/A')} m` (Target: `> 0.3 m`)",
+            f"- **Walk circle camera yaw delta:** `{summary.get('movement_metrics', {}).get('circle_yaw_delta_deg', 'N/A')} deg` (Target: `< 5.0 deg`)",
+            f"- **FREE camera-to-head distance:** `{summary.get('movement_metrics', {}).get('free_cam_dist_m', 'N/A')} m` (Target: `< 1.0 m`)",
+            f"- *Note: Headless software-render FPS is not representative of hardware GPU performance.*",
             f"",
             f"---",
             f"",
@@ -1047,9 +1578,11 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=None, help="Specific port to run backend on")
     parser.add_argument("--ci", action="store_true", help="CI mode: reports FPS without gating")
     parser.add_argument("--headful", action="store_true", help="Launch visible headful browser")
+    parser.add_argument("--spec-runtime", dest="spec_runtime", action="store_true", default=None, help="Run backend with SPEC_RUNTIME=true")
+    parser.add_argument("--legacy", dest="spec_runtime", action="store_false", help="Run backend with SPEC_RUNTIME=false (legacy engine)")
     args = parser.parse_args()
 
-    runner = QAHarnessRunner(port=args.port, is_ci=args.ci, headless=not args.headful)
+    runner = QAHarnessRunner(port=args.port, is_ci=args.ci, headless=not args.headful, spec_runtime=args.spec_runtime)
     summary = runner.run()
 
     if not summary["passed"]:

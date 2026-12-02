@@ -16,12 +16,19 @@ import { ReportScreen } from './game/report.js';
 import { DirectorRunner } from './demo/director.js';
 import { DebugOverlay } from './demo/debug_overlay.js';
 import { TrialPanel } from './game/trial_panel.js';
+import { DosePanel } from './game/dose_panel.js';
 import { DrOrbisMentor } from './game/mentor.js';
 import { RealityCheckPanel } from './game/reality_check_panel.js';
 import { AskOrbisAgentPanel } from './game/agent_panel.js';
+import { renderTitrationLiveCurve } from './game/titration_curve_view.js';
+import { renderKineticsPanel } from './game/kinetics_view.js';
+import { renderBufferPanel } from './game/buffer_view.js';
 import { toast } from './game/toast.js';
 import { soundFX } from './audio/sound_fx.js';
 import { runCameraAcceptanceTest } from './world/camera_test.js';
+import { initRouter } from '../router.js';
+import { initI18n, setLocale, getLocale, t } from '../i18n.js';
+import { initProvenancePopovers } from '../ui/components.js';
 
 // WebGL Support Detection
 function isWebGLAvailable() {
@@ -98,7 +105,9 @@ async function initOrbisLab() {
         btnQuality.textContent = labels[payload.quality] || '⚙️ Quality';
       }
       if (payload.isAuto) {
-        toast.showInfo('⚡ Auto Performance: Quality stepped down to maintain framerate.', 3500);
+        if (!navigator.webdriver) {
+          toast.showInfo('⚡ Auto Performance: Quality stepped down to maintain framerate.', 3000);
+        }
       }
     }
   });
@@ -110,6 +119,7 @@ async function initOrbisLab() {
   directorRunner = new DirectorRunner(actionMenu);
   debugOverlay = new DebugOverlay();
   const trialPanel = new TrialPanel(sceneManager.trialHall, sceneManager);
+  const dosePanel = new DosePanel();
   const drOrbis = new DrOrbisMentor();
   const realityCheckPanel = new RealityCheckPanel(sceneManager);
   const agentPanel = new AskOrbisAgentPanel();
@@ -119,6 +129,8 @@ async function initOrbisLab() {
       trialPanel.trialHall = payload;
     } else if (event === 'open_trial_panel') {
       trialPanel.open();
+    } else if (event === 'open_dose_panel') {
+      dosePanel.open();
     } else if (event === 'open_reality_check_panel') {
       realityCheckPanel.open();
     }
@@ -129,6 +141,7 @@ async function initOrbisLab() {
   window.actionMenu = actionMenu;
   window.hud = hud;
   window.trialPanel = trialPanel;
+  window.dosePanel = dosePanel;
   window.drOrbis = drOrbis;
   window.realityCheckPanel = realityCheckPanel;
   window.agentPanel = agentPanel;
@@ -148,15 +161,286 @@ async function initOrbisLab() {
     }
   });
 
-  // 3. Setup Navigation & District Selection
+  // 3. Setup Navigation, Router, i18n & District Selection
+  await initI18n();
+  setupRouter();
   setupLobby();
+  setupSettings();
+  setupOnboarding();
   setupHUDControls();
+  setupOfflineDetection();
   checkServerWakeup();
+  initProvenancePopovers();
+}
+
+function showScreen(screenId) {
+  const screens = [
+    'screen-lobby',
+    'screen-brief',
+    'screen-report',
+    'screen-leaderboard',
+    'screen-settings',
+    'screen-model-cards',
+    'screen-reality-check',
+    'screen-404'
+  ];
+
+  screens.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      if (id === screenId) {
+        el.classList.remove('hidden');
+      } else {
+        el.classList.add('hidden');
+      }
+    }
+  });
+
+  const hud = document.getElementById('lab-hud');
+  if (screenId === 'lab-hud') {
+    if (hud) hud.classList.remove('hidden');
+  } else {
+    if (hud) hud.classList.add('hidden');
+  }
+
+  const errorOverlay = document.getElementById('session-error-overlay');
+  if (errorOverlay && screenId !== 'session-error-overlay') {
+    errorOverlay.classList.add('hidden');
+  }
+}
+
+function updateBreadcrumb(title) {
+  const el = document.getElementById('breadcrumb-current');
+  if (el) el.textContent = title;
+}
+
+function setupRouter() {
+  const routes = {
+    lobby: () => {
+      showScreen('screen-lobby');
+      updateBreadcrumb('Lobby');
+    },
+    briefing: async (params) => {
+      const expId = params.exp || 'pk_ward';
+      updateBreadcrumb(`Briefing (${expId})`);
+      await openExperimentBrief(expId);
+    },
+    lab: async (params) => {
+      const expId = params.exp || 'pk_ward';
+      updateBreadcrumb(`Laboratory (${expId})`);
+      await startExperimentSession(expId, localStorage.getItem('orbis_nickname') || 'Researcher');
+    },
+    report: (params) => {
+      showScreen('screen-report');
+      updateBreadcrumb('Report');
+      const repContent = document.getElementById('report-content');
+      if (reportScreen && (!repContent || !repContent.innerHTML.trim())) {
+        reportScreen.show({
+          score: 95,
+          grade: 'A',
+          breakdown: { 'Safety Protocol': 30, 'Apparatus Usage': 35, 'Measurement Precision': 30 },
+          violations: [],
+          feedback: 'Exemplary protocol adherence and experimental accuracy.',
+          session_id: 'sample_session'
+        });
+      }
+    },
+    leaderboard: () => {
+      showScreen('screen-leaderboard');
+      updateBreadcrumb('Leaderboard');
+    },
+    settings: () => {
+      showScreen('screen-settings');
+      updateBreadcrumb('Settings');
+    },
+    'model-cards': () => {
+      showScreen('screen-model-cards');
+      updateBreadcrumb('Model Cards');
+    },
+    'reality-check': () => {
+      showScreen('screen-reality-check');
+      updateBreadcrumb('Reality Check');
+      initProvenancePopovers(document.getElementById('screen-reality-check'));
+    },
+    '404': () => {
+      showScreen('screen-404');
+      updateBreadcrumb('404 Not Found');
+    }
+  };
+
+  initRouter(routes);
 }
 
 function setupLobby() {
   const lobbyScreen = document.getElementById('screen-lobby');
   const briefScreen = document.getElementById('screen-brief');
+
+  // Synchronize district card experiment counts with listed experiment tiles
+  document.querySelectorAll('.district-card').forEach((card) => {
+    const tiles = card.querySelectorAll('.exp-tile');
+    if (tiles.length > 0) {
+      const count = tiles.length;
+      const countEl = card.querySelector('[data-i18n^="lobby.exp_count"]');
+      if (countEl) {
+        countEl.textContent = `${count} Experiment${count > 1 ? 's' : ''}`;
+        countEl.setAttribute('data-i18n', `lobby.exp_count_${count}`);
+      }
+    }
+  });
+
+  // Top Bar User Profile & Mute Toggle
+  const btnTopMute = document.getElementById('btn-top-mute');
+  if (btnTopMute) {
+    btnTopMute.textContent = soundFX.isMuted ? '🔇' : '🔊';
+    btnTopMute.onclick = () => {
+      soundFX.toggleMute();
+      btnTopMute.textContent = soundFX.isMuted ? '🔇' : '🔊';
+      const hudBtn = document.getElementById('btn-toggle-sound');
+      if (hudBtn) hudBtn.textContent = soundFX.isMuted ? '🔇' : '🔊';
+    };
+  }
+
+  const profileName = document.getElementById('user-profile-name');
+  if (profileName) {
+    profileName.textContent = localStorage.getItem('orbis_nickname') || 'Guest Cadet';
+  }
+
+  // Mode Toggle (Guided vs Free Play)
+  const btnModeGuided = document.getElementById('btn-mode-guided');
+  const btnModeFree = document.getElementById('btn-mode-free');
+  const modeDesc = document.getElementById('mode-desc');
+
+  function setLobbyMode(mode) {
+    localStorage.setItem('orbis_mode', mode);
+    if (mode === 'free') {
+      btnModeFree?.classList.add('active');
+      btnModeFree?.setAttribute('aria-pressed', 'true');
+      btnModeFree?.style.setProperty('border', '1px solid var(--accent)');
+      btnModeGuided?.classList.remove('active');
+      btnModeGuided?.setAttribute('aria-pressed', 'false');
+      btnModeGuided?.style.setProperty('border', '1px solid rgba(255,255,255,0.12)');
+      if (modeDesc) modeDesc.textContent = 'Free Play Mode: Sandbox exploration. Experiment freely without strict exam scoring gates.';
+    } else {
+      btnModeGuided?.classList.add('active');
+      btnModeGuided?.setAttribute('aria-pressed', 'true');
+      btnModeGuided?.style.setProperty('border', '1px solid var(--accent)');
+      btnModeFree?.classList.remove('active');
+      btnModeFree?.setAttribute('aria-pressed', 'false');
+      btnModeFree?.style.setProperty('border', '1px solid rgba(255,255,255,0.12)');
+      if (modeDesc) modeDesc.textContent = 'Guided Mode: Strict protocol compliance, safety rules, and algorithmic scorecards enabled.';
+    }
+  }
+
+  const initialMode = localStorage.getItem('orbis_mode') || 'guided';
+  setLobbyMode(initialMode);
+  if (btnModeGuided) btnModeGuided.onclick = () => setLobbyMode('guided');
+  if (btnModeFree) btnModeFree.onclick = () => setLobbyMode('free');
+
+  // "Why Locked?" Modal Handlers
+  const modalWhyLocked = document.getElementById('modal-why-locked');
+  const btnCloseWhyLocked = document.getElementById('btn-close-why-locked');
+  const btnWhyLockedOk = document.getElementById('btn-why-locked-ok');
+  const whyLockedTitle = document.getElementById('why-locked-title');
+  const whyLockedExpl = document.getElementById('why-locked-explanation');
+  const whyLockedPath = document.getElementById('why-locked-path');
+
+  let lastFocusedWhyLocked = null;
+
+  function openWhyLocked(target, triggerEl) {
+    if (!modalWhyLocked) return;
+    lastFocusedWhyLocked = triggerEl || document.activeElement;
+    if (target === 'biology') {
+      if (whyLockedTitle) whyLockedTitle.textContent = '🔒 Molecular Biology Locked';
+      if (whyLockedExpl) whyLockedExpl.textContent = 'Access to the Molecular Biology District requires verified lab safety certifications in both Pharmacology and Chemistry.';
+      if (whyLockedPath) {
+        whyLockedPath.innerHTML = `
+          <li>Complete Foundation Safety &amp; PPE certification in Oral PK Ward</li>
+          <li>Achieve Grade B or higher on Acid-Base Equivalence in Chemistry Bench</li>
+          <li>Attain receptor-binding pre-clearance</li>
+        `;
+      }
+    } else {
+      if (whyLockedTitle) whyLockedTitle.textContent = '🔒 Market Systems Locked';
+      if (whyLockedExpl) whyLockedExpl.textContent = 'Curriculum locked: High-Frequency Market Microstructure is reserved for Advanced Stochastic Systems course modules.';
+      if (whyLockedPath) {
+        whyLockedPath.innerHTML = `
+          <li>Complete prerequisite physical science benchmarks</li>
+          <li>Attain stochastic modeling clearance</li>
+          <li>Course enrollment opening next academic semester</li>
+        `;
+      }
+    }
+    modalWhyLocked.classList.remove('hidden');
+    btnWhyLockedOk?.focus();
+  }
+
+  function closeWhyLocked() {
+    modalWhyLocked?.classList.add('hidden');
+    if (lastFocusedWhyLocked && typeof lastFocusedWhyLocked.focus === 'function') {
+      lastFocusedWhyLocked.focus();
+    }
+  }
+
+  modalWhyLocked?.addEventListener('keydown', (e) => {
+    if (modalWhyLocked.classList.contains('hidden')) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeWhyLocked();
+    } else if (e.key === 'Tab') {
+      const focusable = modalWhyLocked.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      if (focusable.length > 0) {
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
+    }
+  });
+
+  document.querySelectorAll('.btn-locked-info').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      openWhyLocked(btn.getAttribute('data-locked-target'), btn);
+    };
+  });
+
+  const cardBiology = document.getElementById('card-district-biology');
+  if (cardBiology) cardBiology.onclick = () => openWhyLocked('biology', cardBiology);
+  const cardMarket = document.getElementById('card-district-market');
+  if (cardMarket) cardMarket.onclick = () => openWhyLocked('market', cardMarket);
+
+  if (btnCloseWhyLocked) btnCloseWhyLocked.onclick = closeWhyLocked;
+  if (btnWhyLockedOk) btnWhyLockedOk.onclick = closeWhyLocked;
+
+  // Status Chips from localStorage
+  const expStatusMap = {
+    pk_ward: 'status-pk-ward',
+    dose_lab: 'status-dose-lab',
+    titration_bench: 'status-titration',
+    launch_bench: 'status-launch'
+  };
+
+  Object.entries(expStatusMap).forEach(([expId, elementId]) => {
+    const el = document.getElementById(elementId);
+    if (!el) return;
+    const savedGrade = localStorage.getItem(`orbis_grade_${expId}`);
+    if (savedGrade) {
+      el.textContent = `Completed (${savedGrade})`;
+      el.className = 'status-chip badge badge-ok';
+    } else if (localStorage.getItem(`orbis_started_${expId}`)) {
+      el.textContent = 'In progress';
+      el.className = 'status-chip badge badge-warn';
+    }
+  });
 
   // About Simly Orbis Modal
   const btnOpenAbout = document.getElementById('btn-open-about');
@@ -165,11 +449,49 @@ function setupLobby() {
   const btnCloseAbout = document.getElementById('btn-close-about');
   const btnAboutCloseBtn = document.getElementById('btn-about-close-btn');
 
+  let lastFocusedAbout = null;
+  const openAbout = (triggerEl) => {
+    lastFocusedAbout = triggerEl || document.activeElement;
+    modalAbout?.classList.remove('hidden');
+    btnCloseAbout?.focus();
+  };
+  const closeAbout = () => {
+    modalAbout?.classList.add('hidden');
+    if (lastFocusedAbout && typeof lastFocusedAbout.focus === 'function') {
+      lastFocusedAbout.focus();
+    }
+  };
+
   if (modalAbout) {
-    if (btnOpenAbout) btnOpenAbout.onclick = () => modalAbout.classList.remove('hidden');
-    if (btnHudOpenAbout) btnHudOpenAbout.onclick = () => modalAbout.classList.remove('hidden');
-    if (btnCloseAbout) btnCloseAbout.onclick = () => modalAbout.classList.add('hidden');
-    if (btnAboutCloseBtn) btnAboutCloseBtn.onclick = () => modalAbout.classList.add('hidden');
+    if (btnOpenAbout) btnOpenAbout.onclick = () => openAbout(btnOpenAbout);
+    if (btnHudOpenAbout) btnHudOpenAbout.onclick = () => openAbout(btnHudOpenAbout);
+    if (btnCloseAbout) btnCloseAbout.onclick = closeAbout;
+    if (btnAboutCloseBtn) btnAboutCloseBtn.onclick = closeAbout;
+
+    modalAbout.addEventListener('keydown', (e) => {
+      if (modalAbout.classList.contains('hidden')) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeAbout();
+      } else if (e.key === 'Tab') {
+        const focusable = modalAbout.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+        if (focusable.length > 0) {
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (e.shiftKey) {
+            if (document.activeElement === first) {
+              e.preventDefault();
+              last.focus();
+            }
+          } else {
+            if (document.activeElement === last) {
+              e.preventDefault();
+              first.focus();
+            }
+          }
+        }
+      }
+    });
   }
 
   // Check Storage Mode & dynamic version metadata
@@ -188,27 +510,30 @@ function setupLobby() {
     }
   }).catch(() => {});
 
-  // District Card Clicks
+  // District Card Clicks -> navigate via router
   const cardPharma = document.getElementById('card-district-pharma');
   const cardChem = document.getElementById('card-district-chemistry');
   const cardSpace = document.getElementById('card-district-space');
+  const cardDoseLab = document.getElementById('card-district-dose-lab');
 
   if (cardPharma) {
-    cardPharma.onclick = () => openExperimentBrief('pk_ward');
+    cardPharma.onclick = () => { window.location.hash = '#/briefing?exp=pk_ward'; };
   }
   if (cardChem) {
-    cardChem.onclick = () => openExperimentBrief('titration_bench');
+    cardChem.onclick = () => { window.location.hash = '#/briefing?exp=titration_bench'; };
   }
   if (cardSpace) {
-    cardSpace.onclick = () => openExperimentBrief('launch_bench');
+    cardSpace.onclick = () => { window.location.hash = '#/briefing?exp=launch_bench'; };
+  }
+  if (cardDoseLab) {
+    cardDoseLab.onclick = () => { window.location.hash = '#/briefing?exp=dose_lab'; };
   }
 
   // Brief modal controls
   const btnCloseBrief = document.getElementById('btn-close-brief');
   if (btnCloseBrief) {
     btnCloseBrief.onclick = () => {
-      briefScreen.classList.add('hidden');
-      lobbyScreen.classList.remove('hidden');
+      window.location.hash = '#/lobby';
     };
   }
 
@@ -217,7 +542,26 @@ function setupLobby() {
     btnStartExp.onclick = async () => {
       const nicknameInput = document.getElementById('brief-nickname-input');
       const nickname = nicknameInput?.value.trim() || 'Researcher';
-      await startExperimentSession(currentSelectedExperimentId, nickname);
+      localStorage.setItem('orbis_nickname', nickname);
+      localStorage.setItem('orbis_mode', 'guided');
+      localStorage.setItem('orbis_practice', 'false');
+      const curProfileName = document.getElementById('user-profile-name');
+      if (curProfileName) curProfileName.textContent = nickname;
+      window.location.hash = `#/lab?exp=${currentSelectedExperimentId}`;
+    };
+  }
+
+  const btnPracticeExp = document.getElementById('btn-practice-experiment');
+  if (btnPracticeExp) {
+    btnPracticeExp.onclick = async () => {
+      const nicknameInput = document.getElementById('brief-nickname-input');
+      const nickname = nicknameInput?.value.trim() || 'Researcher';
+      localStorage.setItem('orbis_nickname', nickname);
+      localStorage.setItem('orbis_mode', 'free');
+      localStorage.setItem('orbis_practice', 'true');
+      const curProfileName = document.getElementById('user-profile-name');
+      if (curProfileName) curProfileName.textContent = nickname;
+      window.location.hash = `#/lab?exp=${currentSelectedExperimentId}&practice=1`;
     };
   }
 
@@ -529,15 +873,22 @@ function setupLobby() {
   }
 }
 
-function showSessionError(title, message) {
+function showSessionError(title, message, whatHappened = null, whatToDo = null) {
   const overlay = document.getElementById('session-error-overlay');
   const titleEl = document.getElementById('session-error-title');
   const textEl = document.getElementById('session-error-text');
+  const whatHappenedEl = document.getElementById('error-what-happened');
   const btnBack = document.getElementById('btn-error-back-to-brief');
+  const btnLobby = document.getElementById('btn-error-to-lobby');
   const briefScreen = document.getElementById('screen-brief');
 
-  if (titleEl) titleEl.textContent = title;
-  if (textEl) textEl.textContent = message;
+  if (titleEl) titleEl.textContent = title || '⚠️ Simulation Error';
+  if (whatHappenedEl) {
+    whatHappenedEl.textContent = whatHappened || 'The simulation engine encountered a network timeout or unexpected response.';
+  }
+  if (textEl) {
+    textEl.textContent = message || '';
+  }
 
   if (btnBack) {
     btnBack.onclick = () => {
@@ -546,15 +897,46 @@ function showSessionError(title, message) {
     };
   }
 
+  if (btnLobby) {
+    btnLobby.onclick = () => {
+      if (overlay) overlay.classList.add('hidden');
+      window.location.hash = '#/lobby';
+    };
+  }
+
   if (overlay) overlay.classList.remove('hidden');
+}
+
+let isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+let healthCheckFailedAfterRetries = false;
+
+function updateOfflineBannerState() {
+  const banner = document.getElementById('offline-state-banner');
+  const shouldShow = isBrowserOffline || healthCheckFailedAfterRetries;
+  if (shouldShow) {
+    banner?.classList.remove('hidden');
+    document.body.classList.add('has-offline-banner');
+  } else {
+    banner?.classList.add('hidden');
+    document.body.classList.remove('has-offline-banner');
+  }
+}
+
+function setupOfflineDetection() {
+  window.addEventListener('online', () => {
+    isBrowserOffline = false;
+    updateOfflineBannerState();
+  });
+  window.addEventListener('offline', () => {
+    isBrowserOffline = true;
+    updateOfflineBannerState();
+  });
+  updateOfflineBannerState();
 }
 
 async function openExperimentBrief(experimentId) {
   currentSelectedExperimentId = experimentId;
-  const lobbyScreen = document.getElementById('screen-lobby');
-  const briefScreen = document.getElementById('screen-brief');
-  const errorOverlay = document.getElementById('session-error-overlay');
-  if (errorOverlay) errorOverlay.classList.add('hidden');
+  showScreen('screen-brief');
 
   try {
     const exp = await api.getExperiment(experimentId);
@@ -576,20 +958,66 @@ async function openExperimentBrief(experimentId) {
       ppeBar.innerHTML = (exp.required_ppe || []).map((p) => `<span class="ppe-pill">🛡️ ${p.toUpperCase()}</span>`).join('');
     }
 
-    lobbyScreen.classList.add('hidden');
-    briefScreen.classList.remove('hidden');
+    // Apparatus & Equipment list
+    const equipList = document.getElementById('brief-equipment-list');
+    if (equipList) {
+      const appKeys = Object.keys(exp.apparatus || {});
+      equipList.innerHTML = appKeys.length > 0
+        ? appKeys.map((k) => `<span class="badge badge-default" style="font-size:11px;">🔧 ${k.replace(/_/g, ' ')}</span>`).join('')
+        : '<span style="font-size:11px; color:var(--text-muted);">Standard laboratory workbench apparatus</span>';
+    }
+
+    // Safety rules list with experiment-specific rule numbers (R1-R10, S1-S8, D1-D8)
+    const rulesList = document.getElementById('brief-rules-list');
+    if (rulesList) {
+      const expRules = exp.rules || [];
+      if (expRules.length > 0) {
+        rulesList.innerHTML = expRules.map((r) => `
+          <li style="margin-bottom:4px;"><strong style="color:var(--accent);">${r.rule_id}:</strong> <span>${r.title}</span> – <span style="color:var(--text-muted); font-size:11px;">${r.explanation}</span></li>
+        `).join('');
+      } else {
+        rulesList.innerHTML = `
+          <li><strong style="color:var(--accent);">R1:</strong> Mandatory PPE equipped before manipulating active agents</li>
+          <li><strong style="color:var(--accent);">R2:</strong> Analytical balance tare required before mass measurement</li>
+          <li><strong style="color:var(--accent);">R3:</strong> Verified dissolution &amp; labeling prior to administration or titration</li>
+          <li><strong style="color:var(--accent);">R4:</strong> Safe waste disposal and sink decontamination required at conclusion</li>
+        `;
+      }
+    }
+
+    // Scoring rubric preview
+    const rubricEl = document.getElementById('brief-scoring-rubric');
+    if (rubricEl) {
+      const weights = exp.scoring_weights || { safety: 40, accuracy: 30, technique: 20, protocol: 10 };
+      rubricEl.innerHTML = `
+        <div class="card" style="padding:6px 10px; background:rgba(255,255,255,0.03);">
+          <div style="font-size:10px; color:var(--ok); font-weight:700;">Safety: ${weights.safety ?? 40} pts</div>
+          <div style="font-size:10px; color:var(--text-muted);">-10 per PPE/spill violation</div>
+        </div>
+        <div class="card" style="padding:6px 10px; background:rgba(255,255,255,0.03);">
+          <div style="font-size:10px; color:var(--accent); font-weight:700;">Accuracy: ${weights.accuracy ?? 30} pts</div>
+          <div style="font-size:10px; color:var(--text-muted);">Dosing/endpoint precision</div>
+        </div>
+        <div class="card" style="padding:6px 10px; background:rgba(255,255,255,0.03);">
+          <div style="font-size:10px; color:var(--info); font-weight:700;">Technique: ${weights.technique ?? 20} pts</div>
+          <div style="font-size:10px; color:var(--text-muted);">Balance tare &amp; timing</div>
+        </div>
+        <div class="card" style="padding:6px 10px; background:rgba(255,255,255,0.03);">
+          <div style="font-size:10px; color:var(--warn); font-weight:700;">Protocol: ${weights.protocol ?? 10} pts</div>
+          <div style="font-size:10px; color:var(--text-muted);">Step sequence compliance</div>
+        </div>
+      `;
+    }
+
+    showScreen('screen-brief');
   } catch (err) {
     toast.showInfo(`Could not load experiment details: ${err.message}`);
   }
 }
 
 async function startExperimentSession(experimentId, nickname = 'Researcher') {
-  const lobbyScreen = document.getElementById('screen-lobby');
   const briefScreen = document.getElementById('screen-brief');
-  const errorOverlay = document.getElementById('session-error-overlay');
-  if (lobbyScreen) lobbyScreen.classList.add('hidden');
-  if (briefScreen) briefScreen.classList.add('hidden');
-  if (errorOverlay) errorOverlay.classList.add('hidden');
+  showScreen('lab-hud');
   toast.clear();
 
   try {
@@ -600,7 +1028,14 @@ async function startExperimentSession(experimentId, nickname = 'Researcher') {
     state.setExperiment(exp);
     sceneManager.loadExperiment(exp);
     characterController.spawnForExperiment(experimentId);
-    if (sceneManager.cameraRig) {
+    if (experimentId === 'launch_bench') {
+      if (sceneManager.cameraRig) {
+        sceneManager.cameraRig.setMode('STATION');
+      }
+      if (sceneManager.spaceScene) {
+        sceneManager.spaceScene.setViewMode('pad', true);
+      }
+    } else if (sceneManager.cameraRig) {
       sceneManager.cameraRig.recenter(true);
     }
 
@@ -621,6 +1056,12 @@ async function startExperimentSession(experimentId, nickname = 'Researcher') {
     // 4. Hide brief screen and show HUD
     if (briefScreen) briefScreen.classList.add('hidden');
     hud.show();
+
+    if (experimentId === 'dose_lab') {
+      if (window.dosePanel) window.dosePanel.open();
+    } else {
+      if (window.dosePanel) window.dosePanel.close();
+    }
   } catch (err) {
     console.error('Failed to initialize 3D laboratory session:', err);
     if (briefScreen) briefScreen.classList.add('hidden');
@@ -632,6 +1073,254 @@ async function startExperimentSession(experimentId, nickname = 'Researcher') {
 }
 
 window.startExperimentSession = startExperimentSession;
+
+function setupSettings() {
+  const qualitySelect = document.getElementById('setting-quality-tier');
+  const volumeSlider = document.getElementById('setting-sound-volume');
+  const volumeVal = document.getElementById('setting-volume-val');
+  const muteCheck = document.getElementById('setting-audio-mute');
+  const fontScaleSelect = document.getElementById('setting-font-scale');
+  const highContrastCheck = document.getElementById('setting-high-contrast');
+  const colorblindSelect = document.getElementById('setting-colorblind-mode');
+  const langSelect = document.getElementById('setting-app-language');
+  const btnReset = document.getElementById('btn-settings-reset');
+
+  // 1. Graphics Quality
+  const savedQuality = localStorage.getItem('orbis_quality_tier') || 'medium';
+  if (qualitySelect) {
+    qualitySelect.value = savedQuality;
+    qualitySelect.onchange = () => {
+      const q = qualitySelect.value;
+      localStorage.setItem('orbis_quality_tier', q);
+      sceneManager.setQuality(q);
+      const hudBtn = document.getElementById('btn-toggle-quality');
+      if (hudBtn) {
+        const labels = { low: '⚡ Quality: Low', medium: '✨ Quality: Med', high: '💎 Quality: High' };
+        hudBtn.textContent = labels[q] || '⚙️ Quality';
+      }
+    };
+  }
+
+  // 2. Audio Volume & Mute
+  const savedVol = parseFloat(localStorage.getItem('orbis_lab_volume') || '0.8');
+  if (volumeSlider) {
+    volumeSlider.value = Math.round(savedVol * 100);
+    if (volumeVal) volumeVal.textContent = `${Math.round(savedVol * 100)}%`;
+    volumeSlider.oninput = () => {
+      const vol = parseFloat(volumeSlider.value) / 100;
+      soundFX.setVolume(vol);
+      if (volumeVal) volumeVal.textContent = `${volumeSlider.value}%`;
+      const hudSlider = document.getElementById('hud-volume-slider');
+      if (hudSlider) hudSlider.value = volumeSlider.value;
+    };
+  }
+
+  const isMuted = localStorage.getItem('orbis_lab_muted') === 'true';
+  if (muteCheck) {
+    muteCheck.checked = isMuted;
+    muteCheck.onchange = () => {
+      soundFX.setMuted(muteCheck.checked);
+      const btnTopMute = document.getElementById('btn-top-mute');
+      if (btnTopMute) btnTopMute.textContent = muteCheck.checked ? '🔇' : '🔊';
+      const hudBtn = document.getElementById('btn-toggle-sound');
+      if (hudBtn) hudBtn.textContent = muteCheck.checked ? '🔇' : '🔊';
+    };
+  }
+
+  // 3. Font Scale
+  function applyFontScale(scale) {
+    document.body.classList.remove('font-scale-normal', 'font-scale-large', 'font-scale-xlarge');
+    if (scale === 'large') document.body.classList.add('font-scale-large');
+    else if (scale === 'xlarge') document.body.classList.add('font-scale-xlarge');
+    else document.body.classList.add('font-scale-normal');
+    localStorage.setItem('orbis_font_scale', scale);
+  }
+
+  const savedScale = localStorage.getItem('orbis_font_scale') || 'normal';
+  applyFontScale(savedScale);
+  if (fontScaleSelect) {
+    fontScaleSelect.value = savedScale;
+    fontScaleSelect.onchange = () => applyFontScale(fontScaleSelect.value);
+  }
+
+  // 4. High Contrast Mode
+  function applyHighContrast(enabled) {
+    if (enabled) {
+      document.body.classList.add('high-contrast');
+    } else {
+      document.body.classList.remove('high-contrast');
+    }
+    localStorage.setItem('orbis_high_contrast', enabled ? 'true' : 'false');
+  }
+
+  const savedHighContrast = localStorage.getItem('orbis_high_contrast') === 'true';
+  applyHighContrast(savedHighContrast);
+  if (highContrastCheck) {
+    highContrastCheck.checked = savedHighContrast;
+    highContrastCheck.onchange = () => applyHighContrast(highContrastCheck.checked);
+  }
+
+  // 5. Colorblind Vision Mode
+  function applyColorblind(mode) {
+    if (mode && mode !== 'off') {
+      document.body.setAttribute('data-colorblind', mode);
+    } else {
+      document.body.removeAttribute('data-colorblind');
+    }
+    localStorage.setItem('orbis_colorblind', mode || 'off');
+  }
+
+  const savedColorblind = localStorage.getItem('orbis_colorblind') || 'off';
+  applyColorblind(savedColorblind);
+  if (colorblindSelect) {
+    colorblindSelect.value = savedColorblind;
+    colorblindSelect.onchange = () => applyColorblind(colorblindSelect.value);
+  }
+
+  // 6. Language (i18n)
+  if (langSelect) {
+    langSelect.value = getLocale();
+    langSelect.onchange = async () => {
+      await setLocale(langSelect.value);
+      toast.showInfo(`Language switched: ${langSelect.value.toUpperCase()}`);
+    };
+  }
+
+  // 7. Reset Defaults
+  if (btnReset) {
+    btnReset.onclick = () => {
+      localStorage.removeItem('orbis_quality_tier');
+      localStorage.removeItem('orbis_lab_volume');
+      localStorage.removeItem('orbis_lab_muted');
+      localStorage.removeItem('orbis_font_scale');
+      localStorage.removeItem('orbis_high_contrast');
+      localStorage.removeItem('orbis_colorblind');
+      localStorage.removeItem('orbis_locale');
+
+      if (qualitySelect) { qualitySelect.value = 'medium'; qualitySelect.dispatchEvent(new Event('change')); }
+      if (volumeSlider) { volumeSlider.value = 80; volumeSlider.dispatchEvent(new Event('input')); }
+      if (muteCheck) { muteCheck.checked = false; muteCheck.dispatchEvent(new Event('change')); }
+      if (fontScaleSelect) { fontScaleSelect.value = 'normal'; fontScaleSelect.dispatchEvent(new Event('change')); }
+      if (highContrastCheck) { highContrastCheck.checked = false; highContrastCheck.dispatchEvent(new Event('change')); }
+      if (colorblindSelect) { colorblindSelect.value = 'off'; colorblindSelect.dispatchEvent(new Event('change')); }
+      if (langSelect) { langSelect.value = 'en'; langSelect.dispatchEvent(new Event('change')); }
+      toast.showInfo('Settings reset to defaults');
+    };
+  }
+}
+
+function setupOnboarding() {
+  const modal = document.getElementById('modal-onboarding');
+  const btnSkip = document.getElementById('btn-skip-tutorial');
+  const btnPrev = document.getElementById('btn-tutorial-prev');
+  const btnNext = document.getElementById('btn-tutorial-next');
+  const btnReplay = document.getElementById('btn-replay-tutorial');
+  const dots = document.getElementById('tutorial-dots');
+
+  let currentStep = 1;
+  const totalSteps = 3;
+
+  function setStep(step) {
+    currentStep = Math.max(1, Math.min(totalSteps, step));
+    for (let i = 1; i <= totalSteps; i++) {
+      const slide = document.getElementById(`tutorial-slide-${i}`);
+      if (slide) {
+        if (i === currentStep) slide.classList.remove('hidden');
+        else slide.classList.add('hidden');
+      }
+    }
+    if (dots) dots.textContent = `Step ${currentStep} of ${totalSteps}`;
+    if (btnPrev) btnPrev.disabled = (currentStep === 1);
+    if (btnNext) {
+      btnNext.textContent = (currentStep === totalSteps) ? 'Finish ✓' : 'Next ➔';
+    }
+  }
+
+  function openTutorial() {
+    setStep(1);
+    modal?.classList.remove('hidden');
+    btnNext?.focus();
+  }
+
+  function closeTutorial() {
+    modal?.classList.add('hidden');
+    localStorage.setItem('orbis_tutorial_completed', 'true');
+    if (typeof window.triggerPrimaryButtonPulse === 'function') {
+      window.triggerPrimaryButtonPulse(5000);
+    }
+  }
+
+  if (btnNext) {
+    btnNext.onclick = () => {
+      if (currentStep < totalSteps) {
+        setStep(currentStep + 1);
+      } else {
+        closeTutorial();
+      }
+    };
+  }
+
+  if (btnPrev) {
+    btnPrev.onclick = () => {
+      if (currentStep > 1) {
+        setStep(currentStep - 1);
+      }
+    };
+  }
+
+  if (btnSkip) btnSkip.onclick = () => closeTutorial();
+  if (btnReplay) btnReplay.onclick = () => openTutorial();
+
+  // Keyboard navigation & Focus Trapping inside modal
+  if (modal) {
+    modal.addEventListener('keydown', (e) => {
+      if (modal.classList.contains('hidden')) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeTutorial();
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        if (document.activeElement === btnSkip) {
+          e.preventDefault();
+          closeTutorial();
+        } else if (document.activeElement === btnPrev) {
+          e.preventDefault();
+          if (currentStep > 1) setStep(currentStep - 1);
+        } else {
+          e.preventDefault();
+          if (currentStep < totalSteps) setStep(currentStep + 1);
+          else closeTutorial();
+        }
+      } else if (e.key === 'Tab') {
+        const focusable = modal.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+        if (focusable.length > 0) {
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          if (e.shiftKey) {
+            if (document.activeElement === first) {
+              e.preventDefault();
+              last.focus();
+            }
+          } else {
+            if (document.activeElement === last) {
+              e.preventDefault();
+              first.focus();
+            }
+          }
+        }
+      }
+    });
+  }
+
+  // Trigger on first visit if not completed
+  const completed = localStorage.getItem('orbis_tutorial_completed');
+  const urlParams = new URLSearchParams(window.location.search);
+  if (!completed && !urlParams.get('snap') && window.location.hash !== '#/settings') {
+    setTimeout(() => {
+      openTutorial();
+    }, 800);
+  }
+}
 
 function setupHUDControls() {
   // Toggle Name Tags Button
@@ -708,7 +1397,9 @@ function setupHUDControls() {
       btnQuality.textContent = labels[savedTier] || '⚙️ Quality';
     }
   } else {
-    // Run 3-second initial benchmark on first load
+    // Run 3-second initial benchmark on first load (skip toast in headless/software-render)
+    const prevTier = sceneManager.quality || 'medium';
+    const isHeadlessOrSoftware = Boolean(navigator.webdriver);
     const benchmarkSamples = [];
     const benchmarkStart = performance.now();
     const benchmarkInterval = setInterval(() => {
@@ -729,7 +1420,9 @@ function setupHUDControls() {
           const labels = { low: '⚡ Quality: Low', medium: '✨ Quality: Med', high: '💎 Quality: High' };
           btnQuality.textContent = labels[selectedTier] || '⚙️ Quality';
         }
-        toast.showInfo(`Graphics Benchmark: Selected ${selectedTier.toUpperCase()} quality (${Math.round(avg)} FPS avg).`, 3500);
+        if (!isHeadlessOrSoftware && selectedTier !== prevTier) {
+          toast.showInfo(`Graphics Benchmark: Selected ${selectedTier.toUpperCase()} quality (${Math.round(avg)} FPS avg).`, 3000);
+        }
       }
     }, 500);
   }
@@ -768,20 +1461,75 @@ async function checkServerWakeup() {
   const progressBar = document.getElementById('wakeup-progress-bar');
   const statusText = document.getElementById('wakeup-status-text');
   const retryBtn = document.getElementById('btn-retry-wakeup');
+  const tipText = document.getElementById('wakeup-tip-text');
+  const dotsEl = document.getElementById('wakeup-dots');
+
+  const tips = [
+    "In orbital mechanics, burning prograde raises the apoapsis on the opposite side of Earth, not where you ignite.",
+    "Half-life t1/2 = ln(2) / kel ≈ 0.693 / kel for 1-compartment first-order elimination.",
+    "Phenolphthalein transitions from clear to vivid pink in the alkaline pH range of 8.2 to 10.0.",
+    "In two-compartment pharmacokinetics, alpha phase represents rapid distribution, followed by beta elimination.",
+    "Tsiolkovsky delta-v equation: Δv = Isp * g0 * ln(m0 / mf). Higher Isp dramatically cuts propellant mass."
+  ];
+
+  let tipIndex = 0;
+  const tipInterval = setInterval(() => {
+    tipIndex = (tipIndex + 1) % tips.length;
+    if (tipText) tipText.textContent = tips[tipIndex];
+  }, 4000);
+
+  let dotCount = 0;
+  const dotInterval = setInterval(() => {
+    dotCount = (dotCount + 1) % 4;
+    if (dotsEl) dotsEl.textContent = '.'.repeat(dotCount);
+  }, 450);
+
+  const urlParams = new URLSearchParams(window.location.search);
+  const simulateWakeup = urlParams.get('simulate_wakeup') === '1';
 
   let isAwake = false;
-  try {
-    const res = await fetch('/api/ping', { signal: AbortSignal.timeout(1200) });
-    if (res.ok) isAwake = true;
-  } catch (_) {}
 
-  if (isAwake) {
+  // The waking modal must appear ONLY IF the health check has not answered within 2 seconds
+  const wakeupTimer = setTimeout(() => {
+    if (!isAwake && wakeupScreen) {
+      wakeupScreen.classList.remove('hidden');
+    }
+  }, 2000);
+
+  if (simulateWakeup) {
+    if (wakeupScreen) wakeupScreen.classList.remove('hidden');
+    return;
+  }
+
+  // Health check with 2 retries (initial attempt + 2 retries = 3 attempts total)
+  let initialCheckSucceeded = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch('/api/ping', { signal: AbortSignal.timeout(1800) });
+      if (res.ok) {
+        initialCheckSucceeded = true;
+        isAwake = true;
+        break;
+      }
+    } catch (_) {}
+    if (attempt < 2) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+
+  if (initialCheckSucceeded) {
+    clearTimeout(wakeupTimer);
+    clearInterval(tipInterval);
+    clearInterval(dotInterval);
+    healthCheckFailedAfterRetries = false;
+    updateOfflineBannerState();
     if (wakeupScreen) wakeupScreen.classList.add('hidden');
     return;
   }
 
-  // Cold start detected – display waking up overlay with backoff
-  if (wakeupScreen) wakeupScreen.classList.remove('hidden');
+  // Health check has failed after 2 retries: trigger offline banner
+  healthCheckFailedAfterRetries = true;
+  updateOfflineBannerState();
 
   const startTime = Date.now();
   const maxWaitMs = 90000;
@@ -797,6 +1545,12 @@ async function checkServerWakeup() {
     try {
       const res = await fetch('/api/ping', { signal: AbortSignal.timeout(3000) });
       if (res.ok) {
+        clearTimeout(wakeupTimer);
+        clearInterval(tipInterval);
+        clearInterval(dotInterval);
+        isAwake = true;
+        healthCheckFailedAfterRetries = false;
+        updateOfflineBannerState();
         if (progressBar) progressBar.style.width = '100%';
         if (statusText) statusText.textContent = 'Connected! Laboratory ready.';
         setTimeout(() => {

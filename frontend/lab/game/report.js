@@ -81,8 +81,8 @@ export class ReportScreen {
         </div>
       `
           : `
-        <div style="background:rgba(16,185,129,0.1); border-left:3px solid #10b981; padding:10px 14px; border-radius:6px; margin-bottom:20px; font-size:0.85rem; color:#6ee7b7;">
-          ✓ Flawless laboratory compliance: Zero safety or protocol violations detected.
+        <div class="empty-violations-state" style="background:rgba(16,185,129,0.1); border-left:3px solid #10b981; padding:10px 14px; border-radius:6px; margin-bottom:20px; font-size:0.85rem; color:#6ee7b7;">
+          ✓ Zero safety violations -- exemplary protocol discipline!
         </div>
       `
       }
@@ -137,11 +137,11 @@ export class ReportScreen {
       <div style="display:flex; gap:12px; margin-bottom:20px; flex-wrap:wrap;">
         <div style="flex:1; min-width:200px; background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.3); border-radius:8px; padding:10px 14px; font-size:0.85rem;">
           <div style="color:#6ee7b7; font-weight:700; display:flex; align-items:center; gap:6px;">
-            <span>⚖️ Engine Reality Checks</span>
+            <span>⚖️ Self-Consistency Checks</span>
             <span style="background:#10b981; color:#0f172a; font-size:0.75rem; padding:2px 6px; border-radius:4px; font-weight:800;">PASS</span>
           </div>
           <div style="color:#cbd5e1; font-family:var(--font-mono); font-size:0.82rem; margin-top:4px;">
-            Engine reality checks: <strong>${reportData.reality_checks_summary || '11/11 passed'}</strong>
+            Engine self-consistency checks (analytic identities), not validation: <strong>${reportData.reality_checks_summary || '11/11 passed'}</strong>
           </div>
         </div>
 
@@ -188,9 +188,10 @@ export class ReportScreen {
         <div id="report-leaderboard-entries" style="font-size:0.8rem; font-family:var(--font-mono); color:#94a3b8;">Loading standings...</div>
       </div>
 
-      <div style="display:flex; gap:12px;">
-        <button type="button" class="btn-secondary" id="btn-report-lobby" style="flex:1;">Return to World Hub</button>
-        <button type="button" class="btn-primary" id="btn-report-replay" style="flex:1;">Restart Experiment</button>
+      <div style="display:flex; gap:12px; margin-top:20px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary" id="btn-report-lobby" style="flex:1; min-height:40px;">Return to Lobby</button>
+        <button type="button" class="btn btn-secondary" id="btn-report-print" style="flex:1; min-height:40px;">🖨️ Download PDF / Print</button>
+        <button type="button" class="btn btn-primary" id="btn-report-replay" style="flex:1; min-height:40px;">Try Again ➔</button>
       </div>
     `;
 
@@ -213,15 +214,29 @@ export class ReportScreen {
         });
     }
 
-    document.getElementById('btn-report-lobby').onclick = () => {
-      this.hide();
-      document.getElementById('screen-lobby').classList.remove('hidden');
-    };
+    const btnLobby = document.getElementById('btn-report-lobby');
+    if (btnLobby) {
+      btnLobby.onclick = () => {
+        this.hide();
+        window.location.hash = '#/lobby';
+      };
+    }
 
-    document.getElementById('btn-report-replay').onclick = () => {
-      this.hide();
-      window.startExperimentSession(state.experiment?.id, state.session?.nickname);
-    };
+    const btnPrint = document.getElementById('btn-report-print');
+    if (btnPrint) {
+      btnPrint.onclick = () => {
+        window.print();
+      };
+    }
+
+    const btnReplay = document.getElementById('btn-report-replay');
+    if (btnReplay) {
+      btnReplay.onclick = () => {
+        this.hide();
+        const expId = state.experiment?.id || 'pk_ward';
+        window.location.hash = `#/briefing?exp=${expId}`;
+      };
+    }
 
     // Load leaderboard
     if (state.experiment?.id) {

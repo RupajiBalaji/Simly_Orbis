@@ -52,6 +52,36 @@ class ActionType(str, Enum):
     circularize = "circularize"
     debrief = "debrief"
 
+    # Dose Response Lab actions (Stage 3 Pharma Depth)
+    select_patient = "select_patient"
+    select_drug = "select_drug"
+    set_route = "set_route"
+    set_dose = "set_dose"
+    set_regimen = "set_regimen"
+    set_covariates = "set_covariates"
+    check_renal = "check_renal"
+    set_sampling = "set_sampling"
+    predict_window = "predict_window"
+    run_simulation = "run_simulation"
+    compare_regimens = "compare_regimens"
+    debrief_pkpd = "debrief_pkpd"
+
+    # Reaction Kinetics Bench actions (Phase P3)
+    set_temperature = "set_temperature"
+    prepare_reactant = "prepare_reactant"
+    calibrate_spectrophotometer = "calibrate_spectrophotometer"
+    start_reaction = "start_reaction"
+    record_sampling = "record_sampling"
+    analyze_linear_plots = "analyze_linear_plots"
+    submit_order_estimate = "submit_order_estimate"
+
+    # Buffer Bench actions (Phase P3)
+    select_buffer_system = "select_buffer_system"
+    prepare_buffer = "prepare_buffer"
+    test_capacity = "test_capacity"
+    stress_buffer = "stress_buffer"
+    submit_buffer_design = "submit_buffer_design"
+
 
 # ---------------------------------------------------------------------------
 # Visual Directives Contract (Rendered by 3D Client)
@@ -94,6 +124,13 @@ class VisualDirective(BaseModel):
     stage_sep: int | None = None
     failure: str | None = None
 
+    # Dose Response Lab visual directive fields (ADD fields only)
+    curve: list[dict[str, Any]] | None = None
+    effect_curve: list[dict[str, Any]] | None = None
+    window: dict[str, Any] | None = None
+    covariate_card: dict[str, Any] | None = None
+    regimen_comparison: dict[str, Any] | None = None
+
 
 class CharacterAnimation(BaseModel):
     """Avatar animation directive informing 3D client which gesture to trigger."""
@@ -130,6 +167,10 @@ class Violation(BaseModel):
     penalty_points: int
     explanation: str
 
+    @property
+    def penalty(self) -> int:
+        return self.penalty_points
+
 
 # ---------------------------------------------------------------------------
 # Session Models
@@ -165,6 +206,7 @@ class ActionResult(BaseModel):
     score_delta: int = 0
     hints: list[str] = Field(default_factory=list)
     status: Literal["active", "completed", "failed"] = "active"
+    titration_curve: dict[str, Any] | None = None
 
 
 class MentorRequest(BaseModel):

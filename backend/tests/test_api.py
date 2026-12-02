@@ -26,6 +26,41 @@ async def test_health(client: AsyncClient):
     assert "scores" in body["collections"]
     assert "runs" in body["collections"]
     assert "pharma.pk" in body["modules"]
+    assert "version" in body
+    assert "git_sha" in body
+    assert "ai_status" in body
+    assert "enabled" in body["ai_status"]
+    assert "has_api_key" in body["ai_status"]
+    assert "daily_cap" in body["ai_status"]
+
+
+@pytest.mark.asyncio
+async def test_health_git_sha_resolution(client: AsyncClient, monkeypatch: pytest.MonkeyPatch):
+    """Verify git_sha resolves from GIT_SHA env, then RENDER_GIT_COMMIT, else None."""
+    # 1. When unset
+    monkeypatch.delenv("GIT_SHA", raising=False)
+    monkeypatch.delenv("RENDER_GIT_COMMIT", raising=False)
+    r1 = await client.get("/api/health")
+    assert r1.status_code == 200
+    assert r1.json()["git_sha"] is None
+
+    # 2. When RENDER_GIT_COMMIT is set
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "render123456")
+    r2 = await client.get("/api/health")
+    assert r2.status_code == 200
+    assert r2.json()["git_sha"] == "render123456"
+
+    # 3. When GIT_SHA is set, it overrides RENDER_GIT_COMMIT
+    monkeypatch.setenv("GIT_SHA", "customgitsha789")
+    r3 = await client.get("/api/health")
+    assert r3.status_code == 200
+    assert r3.json()["git_sha"] == "customgitsha789"
+
+
+def test_validate_startup_config_runs():
+    """Verify validate_startup_config executes cleanly."""
+    from app.security import validate_startup_config
+    validate_startup_config()  # must not raise an exception
 
 
 

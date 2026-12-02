@@ -37,6 +37,25 @@ export class ActionMenu {
       };
     }
 
+    // "What do I do?" Help explanation popover (U5)
+    const btnWhatDoIDo = document.getElementById('btn-task-what-do-i-do');
+    const helpPopover = document.getElementById('task-card-help-popover');
+    const btnCloseHelp = document.getElementById('btn-close-task-help');
+
+    if (btnWhatDoIDo && helpPopover) {
+      btnWhatDoIDo.onclick = () => {
+        helpPopover.classList.toggle('hidden');
+        if (!helpPopover.classList.contains('hidden')) {
+          this.updateHelpExplanation();
+        }
+      };
+    }
+    if (btnCloseHelp && helpPopover) {
+      btnCloseHelp.onclick = () => {
+        helpPopover.classList.add('hidden');
+      };
+    }
+
     // Subscribe to state updates
     state.subscribe((event, payload) => {
       if (event === 'actions_updated' || event === 'target_selected') {
@@ -87,6 +106,17 @@ export class ActionMenu {
         { id: 'reality_check_board', label: '⚖️ Reality Check', pos: new THREE.Vector3(-4.5, 0, -5.2), face: new THREE.Vector3(-4.5, 2.6, -6.9), isRealityCheck: true },
         { id: 'sink', label: '🚰 Utility Sink', pos: new THREE.Vector3(-6.2, 0, -1.0), face: new THREE.Vector3(-7.2, 0.94, -1.0) },
         { id: 'chemical_waste_bin', label: '🗑️ Waste Disposal', pos: new THREE.Vector3(2.0, 0, -4.2), face: new THREE.Vector3(2.0, 0, -5.2) },
+      ];
+    } else if (expId === 'dose_lab') {
+      stations = [
+        { id: 'infusion_pump', label: '💉 Infusion Pump', pos: new THREE.Vector3(-3.5, 0, -2.2), face: new THREE.Vector3(-3.5, 1.25, -3.2) },
+        { id: 'patient_monitor', label: '🩺 Patient Telemetry', pos: new THREE.Vector3(2.5, 0, -2.8), face: new THREE.Vector3(3.2, 1.25, -3.8) },
+        { id: 'pkpd_chart_display', label: '📈 PK/PD Hologram', pos: new THREE.Vector3(0.0, 0, -3.0), face: new THREE.Vector3(0.0, 0.94, -4.5) },
+        { id: 'prediction_slate', label: '📝 Prediction Slate', pos: new THREE.Vector3(-1.8, 0, -2.8), face: new THREE.Vector3(-1.8, 0.94, -4.2) },
+        { id: 'sampling_schedule', label: '🧪 Sampling Schedule', pos: new THREE.Vector3(-4.5, 0, -2.8), face: new THREE.Vector3(-4.8, 0.94, -3.8) },
+        { id: 'debrief_station', label: '📋 Debrief Station', pos: new THREE.Vector3(4.2, 0, -2.8), face: new THREE.Vector3(4.8, 0.94, -3.8) },
+        { id: 'reality_check_board', label: '⚖️ Reality Check', pos: new THREE.Vector3(-4.5, 0, -5.2), face: new THREE.Vector3(-4.5, 2.6, -6.9), isRealityCheck: true },
+        { id: 'sink', label: '🚰 Utility Sink', pos: new THREE.Vector3(-6.2, 0, -1.0), face: new THREE.Vector3(-7.2, 0.94, -1.0) },
       ];
     } else {
       stations = [
@@ -141,35 +171,359 @@ export class ActionMenu {
     });
   }
 
-  updateNextStepBanner() {
+  updateHelpExplanation() {
+    const helpTextEl = document.getElementById('task-card-help-text');
+    if (!helpTextEl) return;
+
     const protocol = state.experiment?.protocol || [];
     const completed = new Set(state.session?.protocol_progress || []);
-
     const nextStep = protocol.find((s) => !completed.has(s.id));
+
     if (!nextStep) {
-      if (this.nextStepInstruction) this.nextStepInstruction.textContent = '🎉 All protocol steps completed! Review findings and Submit Report.';
-      if (this.nextStepHint) this.nextStepHint.textContent = 'Click [Finish Report] in the top right to view grading breakdown.';
+      helpTextEl.textContent = 'All experiment steps completed! Click "Finish Report" to review your findings and debrief.';
       return;
     }
 
     const stepIdx = protocol.indexOf(nextStep) + 1;
     const title = nextStep.title || this.formatProtocolTitle(nextStep.id);
+    const hint = nextStep.hint_text || nextStep.hint || 'Complete protocol action following safety standards.';
+    const targetApparatusId = this.mapStepToApparatus(nextStep.id);
+    const isAtStation = this.isAvatarAtStation(targetApparatusId);
+    const stationName = targetApparatusId ? this.formatStationShortName(targetApparatusId) : 'active station';
+
+    let guidance = `Step ${stepIdx}: ${title}. ${hint} `;
+    if (!isAtStation && targetApparatusId) {
+      guidance += `Walk character over to the ${stationName} (or click "Go to ${stationName} and do this") to proceed.`;
+    } else {
+      guidance += `Click the highlighted primary button below to execute this action.`;
+    }
+    helpTextEl.textContent = guidance;
+  }
+
+  updateNextStepBanner() {
+    const protocol = state.experiment?.protocol || [];
+    const completed = new Set(state.session?.protocol_progress || []);
+
+    const counterEl = document.getElementById('hud-step-counter');
+    const fillEl = document.getElementById('hud-step-progress-fill');
+    const taskTitleEl = document.getElementById('task-card-title');
+    const taskHintEl = document.getElementById('task-card-hint');
+    const ppeAlertEl = document.getElementById('task-card-ppe-alert');
+    const taskActionsEl = document.getElementById('task-card-actions');
+    const btnGoStation = document.getElementById('btn-task-go-station');
+
+    const nextStep = protocol.find((s) => !completed.has(s.id));
+    if (!nextStep) {
+      if (this.nextStepInstruction) this.nextStepInstruction.textContent = '🎉 All protocol steps completed! Review findings and Submit Report.';
+      if (this.nextStepHint) this.nextStepHint.textContent = 'Click [Finish Report] to view grading breakdown.';
+      if (counterEl) counterEl.textContent = 'All steps complete';
+      if (fillEl) fillEl.style.width = '100%';
+      if (taskTitleEl) taskTitleEl.textContent = '🎉 All protocol steps completed!';
+      if (taskHintEl) taskHintEl.textContent = 'Click Finish Report to view grading breakdown and clinical debrief.';
+      if (ppeAlertEl) ppeAlertEl.classList.add('hidden');
+      if (taskActionsEl) {
+        taskActionsEl.innerHTML = '';
+        const finishBtn = document.createElement('button');
+        finishBtn.type = 'button';
+        finishBtn.className = 'task-btn-primary';
+        finishBtn.textContent = '✓ Finish Report';
+        finishBtn.setAttribute('tabindex', '1');
+        finishBtn.onclick = () => {
+          document.getElementById('btn-finish-experiment')?.click();
+        };
+        taskActionsEl.appendChild(finishBtn);
+      }
+      if (btnGoStation) btnGoStation.style.display = 'none';
+      return;
+    }
+
+    const stepIdx = protocol.indexOf(nextStep) + 1;
+    const totalSteps = protocol.length || 1;
+    const title = nextStep.title || this.formatProtocolTitle(nextStep.id);
     const hint = nextStep.hint_text || nextStep.hint || 'Complete protocol actions following safety standards.';
+
     if (this.nextStepInstruction) {
       this.nextStepInstruction.textContent = `Step ${stepIdx}: ${title}`;
     }
     if (this.nextStepHint) {
       this.nextStepHint.textContent = hint.startsWith('Hint:') ? hint : `Hint: ${hint}`;
     }
+    if (counterEl) {
+      counterEl.textContent = `Step ${stepIdx} of ${totalSteps}`;
+    }
+    if (fillEl) {
+      fillEl.style.width = `${Math.round(((stepIdx - 1) / totalSteps) * 100)}%`;
+    }
+    if (taskTitleEl) {
+      taskTitleEl.textContent = `Step ${stepIdx}: ${title}`;
+    }
+    if (taskHintEl) {
+      taskHintEl.textContent = hint;
+    }
+
+    const helpPopover = document.getElementById('task-card-help-popover');
+    if (helpPopover && !helpPopover.classList.contains('hidden')) {
+      this.updateHelpExplanation();
+    }
+
+    // Contextual PPE to-do chip (shown as a to-do, not a penalty)
+    const ppe = state.session?.ppe || [];
+    const required = state.experiment?.required_ppe || ['goggles', 'gloves', 'coat'];
+    const missing = required.filter((p) => !ppe.includes(p));
+    if (missing.length > 0 && nextStep.id !== 'wash_hands' && nextStep.id !== 'dispose_waste') {
+      if (ppeAlertEl) {
+        ppeAlertEl.textContent = `📋 To-Do: Put on ${missing.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(', ')}`;
+        ppeAlertEl.classList.remove('hidden');
+      }
+    } else if (ppeAlertEl) {
+      ppeAlertEl.classList.add('hidden');
+    }
+
+    const targetApparatusId = this.mapStepToApparatus(nextStep.id);
+
+    // Populate Current Task Card Actions (U1: exactly one primary button, plus secondary ONLY if real choice)
+    if (taskActionsEl) {
+      taskActionsEl.innerHTML = '';
+      const primaryActions = this.getPrimaryActionsForStep(nextStep.id, targetApparatusId);
+      if (primaryActions.length > 0) {
+        const primaryItem = primaryActions[0];
+        const isAtStation = this.isAvatarAtStation(targetApparatusId);
+        const primaryBtn = document.createElement('button');
+        const btn = primaryBtn;
+        btn.type = 'button';
+        btn.className = `task-btn-primary ${primaryItem.enabled ? 'enabled' : 'disabled'}`;
+        btn.id = 'task-btn-primary';
+        btn.setAttribute('tabindex', '1'); // Focusable via Tab within 3 presses
+
+        const baseLabel = this.formatActionLabel(primaryItem.action, nextStep);
+        if (!isAtStation && targetApparatusId) {
+          primaryBtn.textContent = `Go to ${this.formatStationShortName(targetApparatusId)} and do this`;
+          primaryBtn.title = `Walk character to ${this.formatStationShortName(targetApparatusId)} and execute ${baseLabel}`;
+        } else {
+          primaryBtn.textContent = baseLabel;
+        }
+
+        if (!primaryItem.enabled) {
+          primaryBtn.disabled = true;
+          primaryBtn.title = primaryItem.disabled_reason || 'Action locked by protocol prerequisite.';
+        } else {
+          primaryBtn.onclick = () => {
+            const currentIsAtStation = this.isAvatarAtStation(targetApparatusId);
+            if (!currentIsAtStation && targetApparatusId && this.characterController) {
+              primaryBtn.disabled = true;
+              primaryBtn.classList.add('walking');
+              primaryBtn.textContent = `Walking to ${this.formatStationShortName(targetApparatusId)}...`;
+              this.directiveQueue?.scene?.focusOnStation(targetApparatusId);
+              state.setSelectedTarget(targetApparatusId);
+              this.characterController.walkToStation(targetApparatusId, () => {
+                primaryBtn.disabled = false;
+                primaryBtn.classList.remove('walking');
+                primaryBtn.textContent = baseLabel;
+                this.executeStepAction(primaryItem.action, targetApparatusId);
+              });
+            } else {
+              this.executeStepAction(primaryItem.action, targetApparatusId);
+            }
+          };
+        }
+        taskActionsEl.appendChild(primaryBtn);
+
+        // Secondary choice button: only when step offers a real choice (e.g. titrate vs record endpoint)
+        if (primaryActions.length > 1 && this.isRealStepChoice(nextStep.id, primaryActions)) {
+          const secondaryItem = primaryActions[1];
+          const secBtn = document.createElement('button');
+          secBtn.type = 'button';
+          secBtn.className = 'task-btn-secondary';
+          secBtn.id = 'task-btn-secondary';
+          secBtn.setAttribute('tabindex', '0');
+          secBtn.textContent = this.formatActionLabel(secondaryItem.action, nextStep);
+          secBtn.onclick = () => {
+            this.executeStepAction(secondaryItem.action, targetApparatusId);
+          };
+          taskActionsEl.appendChild(secBtn);
+        }
+      }
+    }
+
+    // Go to Station button is subsumed into the primary walk-and-act button
+    if (btnGoStation) {
+      btnGoStation.style.display = 'none';
+    }
 
     // Update pulsing beacon / glow over next step apparatus
-    if (this.directiveQueue?.scene && this.directiveQueue?.effectManager) {
-      const targetApparatusId = this.mapStepToApparatus(nextStep.id);
+    if (this.directiveQueue?.scene && this.directiveQueue?.effectManager && targetApparatusId) {
       const targetMesh = this.directiveQueue.scene.getApparatus(targetApparatusId);
       if (targetMesh) {
         this.directiveQueue.effectManager.playEffect(targetMesh, { name: 'glow', duration_ms: 2500 });
       }
     }
+  }
+
+  isAvatarAtStation(stationId) {
+    if (!stationId) return true;
+    const charPos = this.characterController?.rig?.root?.position || state.avatarPosition;
+    const appObj = this.directiveQueue?.scene?.getApparatus(stationId);
+    const stationPos = appObj?.userData?.stationPos || appObj?.position;
+    if (!charPos || !stationPos) return true;
+    const dist = Math.hypot(charPos.x - stationPos.x, charPos.z - stationPos.z);
+    return dist <= 1.8;
+  }
+
+  formatStationShortName(targetId) {
+    const shortNames = {
+      digital_balance: 'Balance',
+      dosing_cup: 'Dosing Cup',
+      patient_bed: 'Patient',
+      ward_clock: 'Clock',
+      tube_rack: 'Sample Tubes',
+      assay_analyzer: 'Analyzer',
+      burette: 'Burette',
+      conical_flask: 'Flask',
+      sink: 'Sink',
+      chemical_waste_bin: 'Waste Bin',
+      biohazard_bin: 'Biohazard Bin',
+      launch_pad: 'Launch Pad',
+      propellant_tanks: 'Propellant Farm',
+      flight_computer: 'Flight Computer',
+      range_control: 'Range Control',
+      tracking_station: 'Tracking Station',
+      infusion_pump: 'Infusion Pump',
+      patient_monitor: 'Patient Monitor',
+      pkpd_chart_display: 'Hologram',
+      prediction_slate: 'Prediction Slate',
+      sampling_schedule: 'Sampling Schedule',
+      debrief_station: 'Debrief Station',
+    };
+    return shortNames[targetId] || this.formatStationName(targetId);
+  }
+
+  isRealStepChoice(stepId, primaryActions) {
+    // Only steps that offer a genuine alternative choice show a secondary button
+    if (stepId === 'titrate' && primaryActions.some((a) => a.action === 'record_endpoint')) {
+      return true;
+    }
+    return false;
+  }
+
+  executeStepAction(action, targetApparatusId) {
+    if (action === 'wear_ppe') {
+      // Puts on goggles, gloves, and coat in one atomic call
+      this.handleActionClick('wear_ppe', 'avatar', { item: 'all' });
+    } else {
+      const target = targetApparatusId || this.resolveDefaultTargetForAction(action);
+      this.handleActionClick(action, target);
+    }
+  }
+
+  getPrimaryActionsForStep(stepId, stationId) {
+    let allActions = state.availableActions || [];
+    const expAllowed = state.experiment?.allowed_actions;
+    if (expAllowed && Array.isArray(expAllowed)) {
+      allActions = allActions.filter((item) => expAllowed.includes(item.action));
+    }
+
+    const stepActionMap = {
+      wear_ppe: ['wear_ppe'],
+      tare_balance: ['tare_balance'],
+      weigh_dose: ['weigh'],
+      weigh_powder: ['weigh'],
+      dissolve_dose: ['dissolve'],
+      label_cup: ['label'],
+      administer_oral: ['administer_oral'],
+      advance_time: ['advance_time'],
+      label_tube: ['label'],
+      label_tubes: ['label'],
+      draw_blood: ['draw_blood'],
+      run_assay: ['run_assay'],
+      rinse_burette: ['rinse_burette'],
+      fill_burette: ['fill_burette'],
+      pipette_analyte: ['pipette_analyte'],
+      add_indicator: ['add_indicator'],
+      titrate: ['titrate', 'record_endpoint'],
+      swirl: ['swirl'],
+      record_endpoint: ['record_endpoint'],
+      dispose_waste: ['dispose_waste'],
+      wash_hands: ['wash_hands'],
+      submit_report: ['submit_report'],
+      choose_rocket: ['choose_rocket'],
+      select_vehicle: ['choose_rocket'],
+      declare_payload: ['declare_payload'],
+      fuel_rocket: ['fuel_rocket'],
+      fuel_vehicle: ['fuel_rocket'],
+      run_checklist: ['run_checklist'],
+      run_preflight: ['run_checklist'],
+      clear_range: ['clear_range'],
+      launch: ['launch'],
+      coast: ['coast'],
+      burn_transfer: ['burn_transfer'],
+      transfer: ['burn_transfer'],
+      circularize: ['circularize'],
+      debrief: ['debrief'],
+      inspect_pad: ['inspect_pad'],
+      select_patient: ['select_patient'],
+      select_drug: ['select_drug'],
+      set_dose: ['set_dose'],
+      check_renal: ['check_renal'],
+      set_sampling: ['set_sampling'],
+      predict_window: ['predict_window'],
+      run_simulation: ['run_simulation'],
+      debrief_pkpd: ['debrief_pkpd'],
+      set_temperature: ['set_temperature'],
+      prepare_reactant: ['prepare_reactant'],
+      calibrate_spectrophotometer: ['calibrate_spectrophotometer'],
+      start_reaction: ['start_reaction'],
+      record_sampling: ['record_sampling'],
+      analyze_linear_plots: ['analyze_linear_plots'],
+      submit_order_estimate: ['submit_order_estimate'],
+      select_buffer_system: ['select_buffer_system'],
+      prepare_buffer: ['prepare_buffer'],
+      test_capacity: ['test_capacity'],
+      stress_buffer: ['stress_buffer'],
+      submit_buffer_design: ['submit_buffer_design'],
+    };
+
+    const targetActionNames = stepActionMap[stepId] || [stepId];
+    let matched = allActions.filter((a) => targetActionNames.includes(a.action));
+
+    if (matched.length === 0 && stationId) {
+      matched = this.getActionsForStation(stationId);
+    }
+    if (matched.length === 0) {
+      // If action not yet loaded in state.availableActions, create synthesized active action
+      matched = targetActionNames.map((act) => ({ action: act, enabled: true }));
+    }
+    matched.sort((a, b) => (b.enabled ? 1 : 0) - (a.enabled ? 1 : 0));
+    return matched;
+  }
+
+  formatStationName(targetId) {
+    const names = {
+      digital_balance: 'Analytical Balance',
+      dosing_cup: 'Dosing Cup',
+      patient_bed: 'Patient Alex',
+      ward_clock: 'Ward Clock',
+      tube_rack: 'Sample Tubes',
+      assay_analyzer: 'Plasma Analyzer',
+      burette: 'Burette Stand',
+      conical_flask: 'Conical Flask',
+      sink: 'Utility Sink',
+      chemical_waste_bin: 'Waste Bin',
+      biohazard_bin: 'Biohazard Bin',
+      virtual_trial_screen: 'Clinical Trial Screen',
+      reality_check_board: 'Reality Check Board',
+      launch_pad: 'Launch Pad',
+      propellant_tanks: 'Propellant Farm',
+      flight_computer: 'Flight Computer',
+      range_control: 'Range Control',
+      tracking_station: 'Tracking Station',
+      infusion_pump: 'Infusion Pump',
+      patient_monitor: 'Patient Monitor',
+      pkpd_chart_display: 'PK/PD Hologram',
+      prediction_slate: 'Prediction Slate',
+      sampling_schedule: 'Sampling Schedule',
+      debrief_station: 'Debrief Station',
+    };
+    return names[targetId] || (targetId ? targetId.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Station');
   }
 
   mapStepToApparatus(stepId) {
@@ -182,6 +536,13 @@ export class ActionMenu {
     if (stepId.includes('flask') || stepId.includes('pipette') || stepId.includes('indicator') || stepId.includes('titrate')) return 'conical_flask';
     if (stepId.includes('waste')) return 'chemical_waste_bin';
     if (stepId.includes('wash') || stepId.includes('hand')) return 'sink';
+    if (stepId.includes('pump') || stepId.includes('infusion')) return 'infusion_pump';
+    if (stepId.includes('monitor') || stepId.includes('vitals')) return 'patient_monitor';
+    if (stepId.includes('pad') || stepId.includes('launch')) return 'launch_pad';
+    if (stepId.includes('fuel') || stepId.includes('tank')) return 'propellant_tanks';
+    if (stepId.includes('preflight') || stepId.includes('flight_computer') || stepId.includes('coast') || stepId.includes('circularize')) return 'flight_computer';
+    if (stepId.includes('range') || stepId.includes('clear')) return 'range_control';
+    if (stepId.includes('tracking') || stepId.includes('telemetry') || stepId.includes('debrief')) return 'tracking_station';
     return null;
   }
 
@@ -430,43 +791,88 @@ export class ActionMenu {
       btn.textContent = baseLabel;
     }
     btn.dataset.action = item.action;
+    btn.setAttribute('tabindex', '0');
 
     if (!item.enabled) {
       btn.disabled = true;
       btn.dataset.backendDisabled = 'true';
+      btn.dataset.disabledReason = item.disabled_reason || 'Action currently locked by protocol or safety prerequisite.';
       btn.title = item.disabled_reason || 'Action currently locked by protocol or safety prerequisite.';
+      btn.setAttribute('aria-disabled', 'true');
     } else {
+      btn.setAttribute('aria-disabled', 'false');
       btn.title = `Execute ${item.label || item.action} on ${resolvedTarget || 'station'}`;
       btn.onclick = () => this.handleActionClick(item.action, targetId);
     }
 
+    btn.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && item.enabled) {
+        e.preventDefault();
+        this.handleActionClick(item.action, targetId);
+      }
+    });
+
     return btn;
   }
 
-  formatActionLabel(actionName) {
+  formatActionLabel(actionName, nextStep = null) {
     const map = {
-      wear_ppe: '🛡️ Wear PPE',
-      remove_ppe: '🧤 Remove PPE',
-      tare_balance: '⚖️ Tare Balance',
-      weigh: '⚖️ Weigh Dose',
-      dissolve: '💧 Dissolve Powder',
-      label: '🏷️ Label Item',
-      administer_oral: '💊 Administer Oral',
-      advance_time: '⏱️ Advance Time',
-      draw_blood: '🩸 Draw Blood',
-      run_assay: '🔬 Run Assay',
-      rinse_burette: '🧪 Rinse Burette',
-      fill_burette: '🧪 Fill Burette',
-      pipette_analyte: '🧪 Pipette Analyte',
-      add_indicator: '💧 Add Indicator',
-      titrate: '🧪 Titrate',
-      swirl: '🔄 Swirl Flask',
-      read_ph_meter: '⚡ Read pH Meter',
-      record_endpoint: '📝 Record Endpoint',
-      dispose_waste: '🗑️ Dispose Waste',
-      wash_hands: '🧼 Wash Hands',
-      pour: '🫗 Pour Liquid',
-      submit_report: '✓ Submit Report',
+      wear_ppe: 'Wear PPE',
+      remove_ppe: 'Remove PPE',
+      tare_balance: 'Tare balance',
+      weigh: 'Weigh dose',
+      dissolve: 'Dissolve powder',
+      label: 'Label item',
+      administer_oral: 'Administer oral',
+      advance_time: 'Advance time',
+      draw_blood: 'Draw blood',
+      run_assay: 'Run assay',
+      rinse_burette: 'Rinse burette',
+      fill_burette: 'Fill burette',
+      pipette_analyte: 'Pipette analyte',
+      add_indicator: 'Add indicator',
+      titrate: 'Titrate',
+      swirl: 'Swirl flask',
+      read_ph_meter: 'Read pH meter',
+      record_endpoint: 'Record endpoint',
+      dispose_waste: 'Dispose waste',
+      wash_hands: 'Wash hands',
+      pour: 'Pour liquid',
+      submit_report: 'Submit report',
+      choose_rocket: 'Select Orbis 1',
+      select_vehicle: 'Select Orbis 1',
+      declare_payload: 'Declare payload',
+      fuel_rocket: 'Fuel rocket',
+      fuel_vehicle: 'Fuel rocket',
+      run_checklist: 'Run preflight',
+      run_preflight: 'Run preflight',
+      clear_range: 'Clear range',
+      launch: 'Launch rocket',
+      coast: 'Coast to apoapsis',
+      burn_transfer: 'Burn transfer',
+      transfer: 'Burn transfer',
+      circularize: 'Circularize orbit',
+      debrief: 'Debrief mission',
+      select_patient: 'Select patient',
+      select_drug: 'Select drug',
+      set_dose: 'Set dose',
+      check_renal: 'Check renal function',
+      set_sampling: 'Set sampling',
+      predict_window: 'Predict window',
+      run_simulation: 'Run simulation',
+      debrief_pkpd: 'Debrief PK/PD',
+      set_temperature: 'Set temperature',
+      prepare_reactant: 'Prepare reactant',
+      calibrate_spectrophotometer: 'Calibrate spectrophotometer',
+      start_reaction: 'Start reaction',
+      record_sampling: 'Record sampling',
+      analyze_linear_plots: 'Analyze linear plots',
+      submit_order_estimate: 'Submit order estimate',
+      select_buffer_system: 'Select buffer system',
+      prepare_buffer: 'Prepare buffer',
+      test_capacity: 'Test capacity',
+      stress_buffer: 'Stress buffer',
+      submit_buffer_design: 'Submit buffer design',
     };
     return map[actionName] || actionName.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
   }
@@ -733,12 +1139,35 @@ export class ActionMenu {
       // Process directives in queue
       await this.directiveQueue.processActionResult(result, targetId);
 
+      // Route PK/PD simulation result to dose panel if active
+      if (window.dosePanel && result?.visuals?.some((v) => v.label === 'PK/PD RESULTS' || v.curve)) {
+        window.dosePanel.processSimulationResult(result);
+      }
+
+      // Render live titration curve with indicator transition band (Spec 9.2 & P3-T3)
+      const titCurve = result?.titration_curve || state.session?.apparatus_state?.conical_flask?.titration_curve;
+      if (titCurve && typeof window.renderTitrationLiveCurve === 'function') {
+        window.renderTitrationLiveCurve(titCurve);
+      }
+
+      // Render kinetics panel for kinetics bench (Spec 9.2 & P3-T4)
+      if (state.session?.experiment_id === 'kinetics_bench' && typeof window.renderKineticsPanel === 'function') {
+        window.renderKineticsPanel(state.session);
+      }
+
+      // Render buffer panel for buffer bench (Spec 9.2 & P3-T5)
+      if (state.session?.experiment_id === 'buffer_bench' && typeof window.renderBufferPanel === 'function') {
+        window.renderBufferPanel(state.session);
+      }
+
       // Refresh session & available actions
       const updatedSession = await api.getSession(state.session.session_id);
       state.setSession(updatedSession);
 
       const updatedActions = await api.getAvailableActions(state.session.session_id);
       state.setAvailableActions(updatedActions);
+
+      return result;
     } catch (err) {
       toast.showInfo(`Action Failed: ${err.message}`, 4000);
       console.error(err);

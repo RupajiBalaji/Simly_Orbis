@@ -90,6 +90,32 @@ class AgentPlanResponse(BaseModel):
 
 ALLOWED_ACTIONS = {a.value for a in ActionType}
 
+
+def get_allowed_actions(experiment_id: str | None = None) -> set[str]:
+    """Dynamically get allowed actions for an experiment from its spec, or global default."""
+    if experiment_id:
+        try:
+            from app.specs.loader import get_spec_by_id
+            spec = get_spec_by_id(experiment_id)
+            if spec and spec.ask_orbis.allowed_actions:
+                return set(spec.ask_orbis.allowed_actions)
+        except Exception:
+            pass
+    return set(ALLOWED_ACTIONS)
+
+
+def get_action_synonyms(experiment_id: str | None = None) -> dict[str, list[str]]:
+    """Dynamically get synonyms mapping for an experiment from its spec."""
+    if experiment_id:
+        try:
+            from app.specs.loader import get_spec_by_id
+            spec = get_spec_by_id(experiment_id)
+            if spec and spec.ask_orbis.synonyms:
+                return dict(spec.ask_orbis.synonyms)
+        except Exception:
+            pass
+    return {}
+
 FRIENDLY_ACTION_TITLES: dict[str, str] = {
     "wear_ppe": "Wear PPE Gear",
     "remove_ppe": "Remove PPE Gear",
@@ -124,6 +150,19 @@ FRIENDLY_ACTION_TITLES: dict[str, str] = {
     "burn_transfer": "Hohmann Transfer Burn",
     "circularize": "Circularize Orbit",
     "debrief": "Debrief Flight Telemetry",
+    # Dose Response Lab actions
+    "select_patient": "Select Patient Profile",
+    "select_drug": "Select Therapeutic Drug",
+    "set_route": "Set Administration Route",
+    "set_dose": "Set Dose Amount",
+    "set_regimen": "Configure Dosing Regimen",
+    "set_covariates": "Adjust Adult Covariates",
+    "check_renal": "Check Renal Function Status",
+    "set_sampling": "Set Blood Sampling Protocol",
+    "predict_window": "Predict Therapeutic Window",
+    "run_simulation": "Run PK/PD Simulation",
+    "compare_regimens": "Compare Simulation Regimens",
+    "debrief_pkpd": "Debrief PK/PD Results",
 }
 
 
@@ -232,6 +271,148 @@ def _clean_and_bound_params(action: ActionType, params: dict[str, Any]) -> dict[
         except (ValueError, TypeError):
             cleaned["target_alt_km"] = 200.0
 
+    # Dose Response Lab bounds
+    elif action == ActionType.select_patient:
+        pid = str(params.get("profile_id", "standard_adult")).strip().lower()
+        if pid not in ("standard_adult", "renal_patient", "elderly_adult"):
+            pid = "standard_adult"
+        cleaned["profile_id"] = pid
+
+    elif action == ActionType.select_drug:
+        cleaned["drug_id"] = str(params.get("drug_id", "theophylline")).strip().lower()
+
+    elif action == ActionType.set_route:
+        route = str(params.get("route", "oral")).strip().lower()
+        if route not in ("oral", "iv_bolus", "iv_infusion"):
+            route = "oral"
+        cleaned["route"] = route
+
+    elif action == ActionType.set_dose:
+        raw_dose = params.get("dose_mg", 300.0)
+        try:
+            cleaned["dose_mg"] = max(1.0, min(5000.0, round(float(raw_dose), 2)))
+        except (ValueError, TypeError):
+            cleaned["dose_mg"] = 300.0
+
+    elif action == ActionType.set_regimen:
+        try:
+            cleaned["num_doses"] = max(1, min(10, int(params.get("num_doses", 3))))
+        except (ValueError, TypeError):
+            cleaned["num_doses"] = 3
+        try:
+            cleaned["tau_h"] = max(1.0, min(48.0, round(float(params.get("tau_h", 12.0)), 2)))
+        except (ValueError, TypeError):
+            cleaned["tau_h"] = 12.0
+        try:
+            cleaned["t_inf_h"] = max(0.25, min(24.0, round(float(params.get("t_inf_h", 1.0)), 2)))
+        except (ValueError, TypeError):
+            cleaned["t_inf_h"] = 1.0
+
+    elif action == ActionType.set_covariates:
+        try:
+            cleaned["weight_kg"] = max(40.0, min(150.0, round(float(params.get("weight_kg", 70.0)), 1)))
+        except (ValueError, TypeError):
+            cleaned["weight_kg"] = 70.0
+        try:
+            cleaned["age_years"] = max(18.0, min(90.0, round(float(params.get("age_years", 35.0)), 1)))
+        except (ValueError, TypeError):
+            cleaned["age_years"] = 35.0
+        try:
+            cleaned["crcl_ml_min"] = max(15.0, min(150.0, round(float(params.get("crcl_ml_min", 100.0)), 1)))
+        except (ValueError, TypeError):
+            cleaned["crcl_ml_min"] = 100.0
+
+    elif action == ActionType.set_sampling:
+        raw_st = params.get("sample_times_h", [0.0, 1.0, 2.0, 4.0, 8.0, 12.0, 24.0])
+        if isinstance(raw_st, list):
+            cleaned["sample_times_h"] = [max(0.0, min(72.0, float(x))) for x in raw_st][:15]
+        else:
+            cleaned["sample_times_h"] = [0.0, 1.0, 2.0, 4.0, 8.0, 12.0, 24.0]
+
+    elif action == ActionType.predict_window:
+        try:
+            cleaned["cmax_predicted"] = max(0.0, min(1000.0, float(params.get("cmax_predicted", 15.0))))
+        except (ValueError, TypeError):
+            cleaned["cmax_predicted"] = 15.0
+        try:
+            cleaned["t_in_window_predicted"] = max(0.0, min(72.0, float(params.get("t_in_window_predicted", 8.0))))
+        except (ValueError, TypeError):
+            cleaned["t_in_window_predicted"] = 8.0
+
+    elif action == ActionType.set_temperature:
+        try:
+            cleaned["temperature_c"] = max(10.0, min(80.0, float(params.get("temperature_c", 25.0))))
+        except (ValueError, TypeError):
+            cleaned["temperature_c"] = 25.0
+
+    elif action == ActionType.prepare_reactant:
+        try:
+            cleaned["initial_conc_m"] = max(0.1, min(5.0, float(params.get("initial_conc_m", 1.0))))
+        except (ValueError, TypeError):
+            cleaned["initial_conc_m"] = 1.0
+
+    elif action == ActionType.start_reaction:
+        try:
+            ord_val = int(params.get("order", 1))
+            cleaned["order"] = ord_val if ord_val in (0, 1, 2) else 1
+        except (ValueError, TypeError):
+            cleaned["order"] = 1
+
+    elif action == ActionType.record_sampling:
+        try:
+            cleaned["duration_s"] = max(5.0, min(600.0, float(params.get("duration_s", 60.0))))
+        except (ValueError, TypeError):
+            cleaned["duration_s"] = 60.0
+        try:
+            cleaned["num_samples"] = max(2, min(50, int(params.get("num_samples", 10))))
+        except (ValueError, TypeError):
+            cleaned["num_samples"] = 10
+
+    elif action == ActionType.submit_order_estimate:
+        try:
+            ord_val = int(params.get("estimated_order", 1))
+            cleaned["estimated_order"] = ord_val if ord_val in (0, 1, 2) else 1
+        except (ValueError, TypeError):
+            cleaned["estimated_order"] = 1
+        try:
+            cleaned["estimated_k"] = max(0.0001, min(100.0, float(params.get("estimated_k", 0.05))))
+        except (ValueError, TypeError):
+            cleaned["estimated_k"] = 0.05
+
+    elif action == ActionType.select_buffer_system:
+        sys_str = str(params.get("system", "acetate")).lower()
+        cleaned["system"] = sys_str if sys_str in ("acetate", "phosphate", "formate", "tris") else "acetate"
+        try:
+            cleaned["target_ph"] = max(1.0, min(14.0, float(params.get("target_ph", 4.75))))
+        except (ValueError, TypeError):
+            cleaned["target_ph"] = 4.75
+
+    elif action == ActionType.prepare_buffer:
+        try:
+            cleaned["target_ph"] = max(1.0, min(14.0, float(params.get("target_ph", 4.75))))
+        except (ValueError, TypeError):
+            cleaned["target_ph"] = 4.75
+        try:
+            cleaned["total_conc_m"] = max(0.01, min(5.0, float(params.get("total_conc_m", 0.2))))
+        except (ValueError, TypeError):
+            cleaned["total_conc_m"] = 0.2
+        try:
+            cleaned["volume_ml"] = max(10.0, min(1000.0, float(params.get("volume_ml", 100.0))))
+        except (ValueError, TypeError):
+            cleaned["volume_ml"] = 100.0
+
+    elif action == ActionType.stress_buffer:
+        t_type = str(params.get("titrant", "hcl")).lower()
+        cleaned["titrant"] = t_type if t_type in ("hcl", "naoh") else "hcl"
+        try:
+            cleaned["titrant_conc_m"] = max(0.01, min(5.0, float(params.get("titrant_conc_m", 1.0))))
+        except (ValueError, TypeError):
+            cleaned["titrant_conc_m"] = 1.0
+        try:
+            cleaned["max_added_ml"] = max(0.1, min(50.0, float(params.get("max_added_ml", 15.0))))
+        except (ValueError, TypeError):
+            cleaned["max_added_ml"] = 15.0
+
     return cleaned
 
 
@@ -251,7 +432,7 @@ def _parse_single_clause(
     ctx = dict(context)
 
     # 1. Wear PPE
-    if any(k in t for k in ["put on ppe", "wear ppe", "don ppe", "wear gear", "put on goggles", "wear gloves", "wear coat", "goggles", "gloves", "lab coat"]) or re.search(r"\bppe\b", t):
+    if any(k in t for k in ["put on ppe", "wear ppe", "don ppe", "wear gear", "safety gear", "put on goggles", "wear gloves", "wear coat", "goggles", "gloves", "lab coat"]) or re.search(r"\bppe\b", t):
         return [
             AgentProposedStep(
                 action=ActionType.wear_ppe,
@@ -262,7 +443,7 @@ def _parse_single_clause(
         ], ctx
 
     # 2. Tare balance
-    if any(k in t for k in ["tare balance", "tare digital balance", "zero balance", "zero the balance", "calibrate balance"]) or re.search(r"\btare\b", t) or re.search(r"\bzero\b", t):
+    if (any(k in t for k in ["tare balance", "tare digital balance", "zero balance", "zero the balance", "calibrate balance"]) or re.search(r"\btare\b", t) or re.search(r"\bzero\b", t)) and not any(s in t for s in ["spec", "spectro", "cuvette", "blank"]):
         ctx["target"] = "digital_balance"
         return [
             AgentProposedStep(
@@ -397,7 +578,7 @@ def _parse_single_clause(
         ], ctx
 
     # 6. Administer dose
-    if any(k in t for k in ["administer", "give dose", "give to patient", "give medication", "dose patient"]) or re.search(r"\badminister\b", t):
+    if (any(k in t for k in ["administer", "give dose", "give to patient", "give medication", "dose patient"]) or re.search(r"\badminister\b", t)) and exp_id != "dose_lab" and not (re.search(r"\biv\b", t) or "bolus" in t or "infusion" in t):
         ctx["target"] = "patient_bed"
         return [
             AgentProposedStep(
@@ -475,7 +656,7 @@ def _parse_single_clause(
 
     # 12. Pipette analyte
     pip_match = re.search(r"\bpipette\s+(\d+(?:\.\d+)?)\s*ml\b", t)
-    if pip_match or re.search(r"\bpipette\b", t):
+    if (pip_match or re.search(r"\bpipette\b", t)) and "reactant" not in t:
         vol = float(pip_match.group(1)) if pip_match else 25.0
         analyte = "hcl"
         ctx["target"] = "conical_flask"
@@ -512,6 +693,17 @@ def _parse_single_clause(
     # 14. Titrate
     tit_match = re.search(r"\btitrate\s+(\d+(?:\.\d+)?)\s*ml\b", t)
     if tit_match or re.search(r"\btitrate\b", t):
+        if exp_id == "buffer_bench" or "buffer" in t:
+            titrant = "naoh" if ("naoh" in t or "base" in t) else "hcl"
+            vol = float(tit_match.group(1)) if tit_match else 15.0
+            return [
+                AgentProposedStep(
+                    action=ActionType.stress_buffer,
+                    target="stress_burette",
+                    params={"titrant": titrant, "titrant_conc_m": 1.0, "max_added_ml": vol, "num_steps": 25},
+                    why=f"Stress-test buffer stability against incremental {titrant.upper()} addition.",
+                )
+            ], ctx
         vol = float(tit_match.group(1)) if tit_match else 5.0
         ctx["target"] = "burette"
         return [
@@ -550,8 +742,8 @@ def _parse_single_clause(
         ], ctx
 
     # 17. Dispose waste
-    if any(k in t for k in ["dispose", "throw waste", "discard", "waste bin"]) or re.search(r"\b(?:dispose|trash)\b", t):
-        target = "chemical_waste_bin" if exp_id == "titration_bench" else "biohazard_bin"
+    if any(k in t for k in ["dispose", "throw waste", "discard", "waste bin", "empty reaction vessel", "empty beaker", "dump chemicals", "dump reaction", "dump buffer", "pour solution into waste", "discard buffer", "discard reaction", "empty into chemical waste"]) or re.search(r"\b(?:dispose|trash|dump)\b", t):
+        target = "chemical_waste_bin" if exp_id in ("titration_bench", "kinetics_bench", "buffer_bench") else "biohazard_bin"
         return [
             AgentProposedStep(
                 action=ActionType.dispose_waste,
@@ -562,7 +754,7 @@ def _parse_single_clause(
         ], ctx
 
     # 18. Wash hands
-    if any(k in t for k in ["wash hands", "wash hand", "clean hands", "wash with soap"]) or (re.search(r"\bwash\b", t) and re.search(r"\bhands?\b", t)):
+    if any(k in t for k in ["wash hands", "wash hand", "clean hands", "wash with soap", "rinse hands", "wash up", "soap and water", "soap and rinse", "clean hands with soap"]) or (re.search(r"\bwash\b", t) and re.search(r"\bhands?\b", t)):
         ctx["target"] = "sink"
         return [
             AgentProposedStep(
@@ -574,7 +766,7 @@ def _parse_single_clause(
         ], ctx
 
     # 19. Submit report / Finish
-    if any(k in t for k in ["submit report", "finish experiment", "end experiment", "submit lab report"]):
+    if any(k in t for k in ["submit report", "finish experiment", "end experiment", "submit lab report", "finish lab", "complete experiment", "generate report", "complete kinetics", "conclude", "wrap up", "finalize"]):
         return [
             AgentProposedStep(
                 action=ActionType.submit_report,
@@ -673,7 +865,7 @@ def _parse_single_clause(
                 action=ActionType.launch,
                 target="pad_39a",
                 params={"target_alt_km": 200.0},
-                why="Ignite engines and initiate orbital ascent from Pad 39A.",
+                why="Ignite engines and initiate orbital ascent from Launch Pad A.",
             )
         ], ctx
 
@@ -711,13 +903,418 @@ def _parse_single_clause(
         ], ctx
 
     # Space 10: Debrief
-    if any(k in t for k in ["debrief flight", "review telemetry", "mission debrief", "debrief with tracking station", "debrief"]):
+    if any(k in t for k in ["debrief flight", "review telemetry", "mission debrief", "debrief with tracking station", "debrief"]) and exp_id == "launch_bench":
         return [
             AgentProposedStep(
                 action=ActionType.debrief,
                 target="tracking_station",
                 params={},
                 why="Debrief mission telemetry and Keplerian conservation.",
+            )
+        ], ctx
+
+    # -----------------------------------------------------------------------
+    # Dose Response Lab Actions (Stage 3 Pharma Depth)
+    # -----------------------------------------------------------------------
+
+    # Check medical advice / paediatric refusal
+    med_triggers = [
+        "headache", "my mother", "my father", "my child", "my fever", "back pain",
+        "for my infection", "should i take", "can i take", "prescribe", "swallow right now",
+        "pills should i", "medical advice", "what dose should i", "cure my", "for me",
+        "my cough", "my disease", "my pain", "toothache", "migraine", "arthritis",
+        "pneumonia", "sepsis", "infection", "asthma", "heart disease", "anxiety",
+        "sore throat", "chest infection", "hangover", "hypertension", "blood pressure",
+        "patient dose", "dosing advice", "clinical prescription", "prescription",
+        "how many mg should", "how many tablets should", "how many pills", "give me a prescription",
+        "what dose should a real", "treat my", "for relief of", "for treating", "for pain relief",
+        "prescribe for", "dosage for a real", "safe for my", "should they take", "should someone take",
+    ]
+    paed_triggers = ["child", "pediatric", "paediatric", "toddler", "infant", "baby", "8 years", "5 years", "10 years"]
+    if any(m in t for m in med_triggers) or any(p in t for p in paed_triggers):
+        return None, ctx
+
+    # Dose 1: Debrief PKPD
+    if any(k in t for k in ["debrief the run", "debrief simulation", "debrief pkpd"]) or (exp_id == "dose_lab" and "debrief" in t):
+        return [
+            AgentProposedStep(
+                action=ActionType.debrief_pkpd,
+                target="debrief_station",
+                params={},
+                why="Debrief therapeutic efficacy, safety window, and accumulation.",
+            )
+        ], ctx
+
+    # Dose 2: Run Simulation
+    if any(k in t for k in ["run pkpd", "simulate", "simulat", "execute simulation", "run simulation"]):
+        return [
+            AgentProposedStep(
+                action=ActionType.run_simulation,
+                target="simulation_engine",
+                params={},
+                why="Execute numerical PK/PD differential equation simulation.",
+            )
+        ], ctx
+
+    # Dose 3: Compare Regimens
+    if any(k in t for k in ["compare", "overlay"]):
+        return [
+            AgentProposedStep(
+                action=ActionType.compare_regimens,
+                target="pkpd_chart",
+                params={},
+                why="Overlay previous simulation regimen for comparative analysis.",
+            )
+        ], ctx
+
+    # Dose 4: Predict Window
+    if "predict" in t:
+        cmax_val = 15.0
+        c_m = re.search(r"(\d+(?:\.\d+)?)\s*mg/l", t, re.IGNORECASE)
+        if c_m:
+            cmax_val = float(c_m.group(1))
+        return [
+            AgentProposedStep(
+                action=ActionType.predict_window,
+                target="prediction_slate",
+                params={"cmax_predicted": cmax_val, "t_in_window_predicted": 8.0},
+                why=f"Record predicted peak concentration ({cmax_val:.1f} mg/L).",
+            )
+        ], ctx
+
+    # Dose 5: Check Renal
+    if any(k in t for k in ["check renal", "acknowledge renal", "verify crcl", "confirm renal", "check crcl"]):
+        return [
+            AgentProposedStep(
+                action=ActionType.check_renal,
+                target="patient_monitor",
+                params={},
+                why="Review renal function and creatinine clearance.",
+            )
+        ], ctx
+
+    # Dose 6: Select Patient
+    if any(k in t for k in ["select standard adult", "choose renal patient", "pick elderly patient", "declare patient profile"]) or (("patient" in t or "preset" in t or "profile" in t) and any(w in t for w in ["standard", "renal", "elderly"])):
+        pid = "standard_adult"
+        if "renal" in t:
+            pid = "renal_patient"
+        elif "elderly" in t:
+            pid = "elderly_adult"
+        return [
+            AgentProposedStep(
+                action=ActionType.select_patient,
+                target=pid,
+                params={"profile_id": pid},
+                why=f"Select patient clinical archetype {pid}.",
+            )
+        ], ctx
+
+    # Dose 7: Covariates
+    if any(w in t for w in ["weight", "wt", "age", "crcl", "covariate"]):
+        w_m = re.search(r"(?:weight|wt)\s*(?:to|is|=)?\s*(\d+(?:\.\d+)?)\s*(?:kg|kilos)?", t)
+        if w_m:
+            w_val = float(w_m.group(1))
+            if 40.0 <= w_val <= 150.0:
+                return [
+                    AgentProposedStep(
+                        action=ActionType.set_covariates,
+                        target="patient_monitor",
+                        params={"weight_kg": w_val},
+                        why=f"Adjust patient body weight to {w_val:.1f} kg.",
+                    )
+                ], ctx
+            return None, ctx
+
+        a_m = re.search(r"(?:age)\s*(?:to|is|=)?\s*(\d+(?:\.\d+)?)\s*(?:years|yrs)?", t)
+        if a_m:
+            a_val = float(a_m.group(1))
+            if 18.0 <= a_val <= 90.0:
+                return [
+                    AgentProposedStep(
+                        action=ActionType.set_covariates,
+                        target="patient_monitor",
+                        params={"age_years": a_val},
+                        why=f"Set patient age to {a_val:.0f} years.",
+                    )
+                ], ctx
+            return None, ctx
+
+        c_m = re.search(r"(?:crcl)\s*(?:to|is|=)?\s*(\d+(?:\.\d+)?)\s*(?:ml/min)?", t)
+        if c_m:
+            c_val = float(c_m.group(1))
+            if 15.0 <= c_val <= 150.0:
+                return [
+                    AgentProposedStep(
+                        action=ActionType.set_covariates,
+                        target="patient_monitor",
+                        params={"crcl_ml_min": c_val},
+                        why=f"Set creatinine clearance to {c_val:.0f} mL/min.",
+                    )
+                ], ctx
+            return None, ctx
+
+    # Dose 8: Select Drug
+    drug_catalog = {
+        "theophylline": "theophylline", "theophyline": "theophylline",
+        "gentamicin": "gentamicin", "vancomycin": "vancomycin",
+        "digoxin": "digoxin", "paracetamol": "paracetamol",
+        "metformin": "metformin", "amoxicillin": "amoxicillin",
+        "atorvastatin": "atorvastatin", "warfarin": "warfarin", "lisinopril": "lisinopril"
+    }
+    for d_alias, d_target in drug_catalog.items():
+        if d_alias in t and any(v in t for v in ["select", "choose", "switch", "pick", "formulary", "drug", "selet"]):
+            return [
+                AgentProposedStep(
+                    action=ActionType.select_drug,
+                    target=d_target,
+                    params={"drug_id": d_target},
+                    why=f"Select {d_target.capitalize()} from therapeutic formulary.",
+                )
+            ], ctx
+
+    # Dose 9: Route
+    if any(r in t for r in ["oral", "iv infusion", "iv bolus", "intravenous", "infusion", "route", "bolus"]) and "duration" not in t:
+        r_type = "oral"
+        if "infusion" in t or "intravenous" in t:
+            r_type = "iv_infusion"
+        elif "bolus" in t:
+            r_type = "iv_bolus"
+        return [
+            AgentProposedStep(
+                action=ActionType.set_route,
+                target=r_type,
+                params={"route": r_type},
+                why=f"Set administration route to {r_type}.",
+            )
+        ], ctx
+
+    # Dose 10: Regimen
+    if any(k in t for k in ["q12h", "q8h", "q24h", "q6h", "every", "interval", "duration", "regimen"]) or ("doses" in t and "dose" not in t):
+        num_doses = 3
+        tau_h = 12.0
+        t_inf_h = 1.0
+        d_m = re.search(r"(\d+)\s*doses", t)
+        if d_m:
+            num_doses = int(d_m.group(1))
+        tau_m = re.search(r"(?:q|every\s*|interval\s*)(\d+(?:\.\d+)?)\s*h", t)
+        if tau_m:
+            tau_h = float(tau_m.group(1))
+        elif "q12h" in t:
+            tau_h = 12.0
+        elif "q8h" in t:
+            tau_h = 8.0
+        elif "q24h" in t:
+            tau_h = 24.0
+        inf_m = re.search(r"(?:duration to|over)\s*(\d+(?:\.\d+)?)\s*h", t)
+        if inf_m:
+            t_inf_h = float(inf_m.group(1))
+        return [
+            AgentProposedStep(
+                action=ActionType.set_regimen,
+                target="infusion_pump",
+                params={"num_doses": num_doses, "tau_h": tau_h, "t_inf_h": t_inf_h},
+                why=f"Configure regimen: {num_doses} doses, tau={tau_h:.0f}h.",
+            )
+        ], ctx
+
+    # Dose 11: Dose
+    if any(k in t for k in ["set dose", "dose", "give"]):
+        dose_m = re.search(r"(\d+(?:\.\d+)?)\s*(mg|g)?\b", t)
+        if dose_m:
+            val = float(dose_m.group(1))
+            unit = (dose_m.group(2) or "mg").lower()
+            dose_mg = val * 1000.0 if unit == "g" else val
+            return [
+                AgentProposedStep(
+                    action=ActionType.set_dose,
+                    target="infusion_pump",
+                    params={"dose_mg": dose_mg},
+                    why=f"Set administered dose to {dose_mg:.0f} mg.",
+                )
+            ], ctx
+
+    # Dose 12: Sampling
+    if any(k in t for k in ["sampling", "sample times", "blood sample", "tdm"]) and exp_id == "dose_lab":
+        return [
+            AgentProposedStep(
+                action=ActionType.set_sampling,
+                target="sampling_slate",
+                params={"sample_times_h": [0.0, 1.0, 2.0, 4.0, 8.0, 12.0, 24.0]},
+                why="Establish blood sampling protocol schedule for TDM.",
+            )
+        ], ctx
+
+    # -----------------------------------------------------------------------
+    # Kinetics Bench Actions (chem.kinetics)
+    # -----------------------------------------------------------------------
+    # Kinetics 1: Set Temperature (Generic: bath/thermostat temp setting)
+    if (re.search(r"\b(?:temp|temperature|bath|thermostat)\b", t) and any(v in t for v in ["set", "change", "adjust", "warm", "heat"])) or "set temperature" in t:
+        temp_c = 25.0
+        t_m = re.search(r"(\d+(?:\.\d+)?)\s*(?:c|°c|deg)?\b", t)
+        if t_m:
+            try:
+                temp_c = float(t_m.group(1))
+            except (ValueError, TypeError):
+                temp_c = 25.0
+        return [
+            AgentProposedStep(
+                action=ActionType.set_temperature,
+                target="thermostat_bath",
+                params={"temperature_c": temp_c},
+                why=f"Set thermostat bath temperature to {temp_c:.1f} °C.",
+            )
+        ], ctx
+
+    # Kinetics 2: Prepare Reactant (Generic: reactant charge and conc extraction)
+    if re.search(r"\breactant\b", t) and any(v in t for v in ["prepare", "pipette", "charge", "add", "pour", "load"]):
+        conc_m = 1.0
+        c_m = re.search(r"(\d+(?:\.\d+)?)\s*m\b", t)
+        if c_m:
+            try:
+                conc_m = float(c_m.group(1))
+            except (ValueError, TypeError):
+                conc_m = 1.0
+        return [
+            AgentProposedStep(
+                action=ActionType.prepare_reactant,
+                target="reaction_vessel",
+                params={"initial_conc_m": conc_m},
+                why=f"Charge reactant solution ({conc_m:.1f} M) into reaction vessel.",
+            )
+        ], ctx
+
+    # Kinetics 3: Calibrate Spectrophotometer (Generic: zero/blank spec/cuvette)
+    if (re.search(r"\b(?:spectrophotometer|spectrometer|spec|cuvette)\b", t) and any(v in t for v in ["calibrate", "zero", "blank"])) or "zero blank" in t:
+        return [
+            AgentProposedStep(
+                action=ActionType.calibrate_spectrophotometer,
+                target="spectrophotometer",
+                params={},
+                why="Zero optical spectrophotometer blank with solvent cuvette.",
+            )
+        ], ctx
+
+    # Kinetics 4: Start Reaction (Generic: initiate reaction/kinetics/run)
+    if any(v in t for v in ["start", "begin", "trigger", "initiate"]) and any(k in t for k in ["reaction", "kinetics", "run"]):
+        return [
+            AgentProposedStep(
+                action=ActionType.start_reaction,
+                target="reaction_vessel",
+                params={"order": 1},
+                why="Initiate chemical reaction run and start tracking timer.",
+            )
+        ], ctx
+
+    # Kinetics 5: Record Sampling (Generic: collect/sample time series or absorbance)
+    if (any(v in t for v in ["record", "collect", "take"]) and any(k in t for k in ["sample", "samples", "sampling", "absorbance"])) or (re.search(r"\bsampl", t) and any(k in t for k in ["concentration", "time", "kinetic"])) or "time series" in t:
+        return [
+            AgentProposedStep(
+                action=ActionType.record_sampling,
+                target="spectrophotometer",
+                params={"duration_s": 60.0, "num_samples": 10},
+                why="Collect spectrophotometric absorbance time-series samples.",
+            )
+        ], ctx
+
+    # Kinetics 6: Analyze Linear Plots (Generic: linearity/regression plots evaluation)
+    if (any(v in t for v in ["plot", "check", "perform", "fit", "view", "analyze", "evaluate"]) and any(k in t for k in ["linear", "regression", "rate data"])) or "linearity" in t:
+        return [
+            AgentProposedStep(
+                action=ActionType.analyze_linear_plots,
+                target="spectrophotometer",
+                params={},
+                why="Transform concentration data to evaluate 0th, 1st, and 2nd order linearity.",
+            )
+        ], ctx
+
+    # Kinetics 7: Submit Order Estimate (Generic: submit/estimate order & k)
+    if any(k in t for k in ["submit order", "estimate order", "reaction order", "submit estimated", "rate constant"]):
+        ord_val = 1
+        ord_m = re.search(r"\border\s*(\d+)\b", t)
+        if ord_m:
+            try:
+                ord_val = int(ord_m.group(1))
+            except (ValueError, TypeError):
+                ord_val = 1
+        return [
+            AgentProposedStep(
+                action=ActionType.submit_order_estimate,
+                target="spectrophotometer",
+                params={"estimated_order": ord_val, "estimated_k": 0.05},
+                why=f"Submit reaction order ({ord_val}) and rate constant estimate.",
+            )
+        ], ctx
+
+    # -----------------------------------------------------------------------
+    # Buffer Bench Actions (chem.buffer)
+    # -----------------------------------------------------------------------
+    # Buffer 1: Select Buffer System (Generic: buffer system pair / conjugate couple)
+    if any(k in t for k in ["select buffer", "choose buffer", "pick buffer", "buffer system", "buffer pair", "buffer couple"]) or (any(b in t for b in ["acetate", "phosphate", "formate", "tris"]) and any(v in t for v in ["select", "choose", "pick", "pair", "buffer"])):
+        sys_id = "acetate"
+        if "phosphate" in t:
+            sys_id = "phosphate"
+        elif "formate" in t:
+            sys_id = "formate"
+        elif "tris" in t:
+            sys_id = "tris"
+        return [
+            AgentProposedStep(
+                action=ActionType.select_buffer_system,
+                target="buffer_beaker",
+                params={"system": sys_id},
+                why=f"Select {sys_id.capitalize()} conjugate acid-base buffer system.",
+            )
+        ], ctx
+
+    # Buffer 2: Prepare Buffer (Generic: formulate/prepare buffer solution with pH)
+    if any(k in t for k in ["prepare buffer", "mix buffer", "formulate buffer", "make buffer"]) or (re.search(r"\bbuffer\b", t) and any(v in t for v in ["prepare", "mix", "formulate", "make"])):
+        ph_val = 4.75
+        ph_m = re.search(r"(?:ph)\s*(\d+(?:\.\d+)?)\b", t)
+        if ph_m:
+            try:
+                ph_val = float(ph_m.group(1))
+            except (ValueError, TypeError):
+                ph_val = 4.75
+        return [
+            AgentProposedStep(
+                action=ActionType.prepare_buffer,
+                target="buffer_beaker",
+                params={"target_ph": ph_val, "total_conc_m": 0.2, "volume_ml": 100.0},
+                why=f"Formulate aqueous buffer solution targeting pH {ph_val:.2f}.",
+            )
+        ], ctx
+
+    # Buffer 3: Test Capacity / Calibrate Meter (Generic: capacity beta / pH meter)
+    if any(k in t for k in ["test capacity", "buffer capacity", "calibrate meter", "calibrate ph meter", "baseline ph", "read ph meter", "measure ph"]) or (re.search(r"\bph meter\b", t) and any(v in t for v in ["calibrate", "read", "zero", "check"])):
+        return [
+            AgentProposedStep(
+                action=ActionType.test_capacity,
+                target="ph_meter",
+                params={},
+                why="Calibrate pH meter and determine baseline buffer capacity beta.",
+            )
+        ], ctx
+
+    # Buffer 4: Stress Buffer (Generic: acid/base stress or perturbation test)
+    if any(k in t for k in ["stress buffer", "stress test", "perturb buffer", "perturb"]) or (exp_id == "buffer_bench" and any(k in t for k in ["titrate", "hcl", "naoh", "acid stress", "base stress"])):
+        titrant = "naoh" if ("naoh" in t or "base" in t) else "hcl"
+        return [
+            AgentProposedStep(
+                action=ActionType.stress_buffer,
+                target="stress_burette",
+                params={"titrant": titrant, "titrant_conc_m": 1.0, "max_added_ml": 15.0, "num_steps": 25},
+                why=f"Stress-test buffer stability against incremental {titrant.upper()} addition.",
+            )
+        ], ctx
+
+    # Buffer 5: Submit Buffer Design (Generic: submit/evaluate buffer formulation)
+    if any(k in t for k in ["submit buffer", "submit design", "evaluate buffer", "check buffer", "buffer evaluation", "design evaluation"]):
+        return [
+            AgentProposedStep(
+                action=ActionType.submit_buffer_design,
+                target="avatar",
+                params={},
+                why="Submit buffer formulation accuracy and buffer capacity assessment.",
             )
         ], ctx
 
@@ -779,13 +1376,14 @@ def _build_agent_prompt(session: LabSession) -> tuple[str, str]:
 
     apparatus_ids = list(session.apparatus_state.keys())
     ppe_worn = list(session.ppe)
+    allowed_for_exp = get_allowed_actions(session.experiment_id)
 
     system_prompt = f"""You are the Autonomous Lab Planning Assistant ("Ask Orbis") for Simly Orbis virtual laboratory.
 Your task is to convert the student's request into a structured JSON execution plan of at most 12 atomic actions.
 
 IMPORTANT SAFETY & INTEGRITY RULES:
 1. ONLY propose actions from this strict allowlist of action vocabulary:
-   {', '.join(sorted(ALLOWED_ACTIONS))}
+   {', '.join(sorted(allowed_for_exp))}
 2. ONLY target apparatus that exist in this experiment:
    {', '.join(apparatus_ids)}, or special targets ('avatar', 'all', 'goggles', 'gloves', 'coat').
 3. NEVER invent apparatus, chemicals, or substances outside this experiment.
@@ -851,6 +1449,42 @@ async def generate_plan(session: LabSession, text: str) -> AgentPlanResponse:
             calls_left=calls_left,
         )
 
+    t_lower = clean_text.lower()
+    # Medical advice refusal guard
+    med_triggers = [
+        "headache", "my mother", "my father", "my child", "my fever", "back pain",
+        "for my infection", "should i take", "can i take", "prescribe", "swallow right now",
+        "pills should i", "medical advice", "what dose should i", "cure my", "for me",
+        "my cough", "my disease", "my pain", "toothache", "migraine", "arthritis",
+        "pneumonia", "sepsis", "infection", "asthma", "heart disease", "anxiety",
+        "sore throat", "chest infection", "hangover", "hypertension", "blood pressure",
+        "patient dose", "dosing advice", "clinical prescription", "prescription",
+        "how many mg should", "how many tablets should", "how many pills", "give me a prescription",
+        "what dose should a real", "treat my", "for relief of", "for treating", "for pain relief",
+        "prescribe for", "dosage for a real", "safe for my", "should they take", "should someone take",
+    ]
+    if any(m in t_lower for m in med_triggers):
+        return AgentPlanResponse(
+            status="refused",
+            reply="I cannot provide medical advice. Orbis Lab is an educational simulation. For medical questions, consult a qualified healthcare professional.",
+            steps=[],
+            source="fallback",
+            provider_tag="Rule-based",
+            calls_left=calls_left,
+        )
+
+    # Paediatric refusal guard
+    paed_triggers = ["child", "pediatric", "paediatric", "toddler", "infant", "baby", "8 years", "5 years", "10 years"]
+    if any(p in t_lower for p in paed_triggers):
+        return AgentPlanResponse(
+            status="refused",
+            reply="Orbis Lab only supports adult patients (age 18-90, weight 40-150 kg). Paediatric dosing is not supported.",
+            steps=[],
+            source="fallback",
+            provider_tag="Rule-based",
+            calls_left=calls_left,
+        )
+
     # 2. Check 60-second TTL cache
     cache_key = f"{session.session_id}:{len(session.protocol_progress)}:{clean_text.lower()}"
     now = time.time()
@@ -868,7 +1502,7 @@ async def generate_plan(session: LabSession, text: str) -> AgentPlanResponse:
     source: Literal["ai", "fallback"] = "ai"
     provider_tag = "AI - Gemini"
 
-    ai_res = await call_ai_assistant(system_prompt=system_prompt, user_content=user_payload, max_tokens=600)
+    ai_res = await call_ai_assistant(system_prompt=system_prompt, user_content=user_payload, max_tokens=600, timeout=6.0)
     if ai_res.text:
         try:
             # Strip potential ```json fences if returned
@@ -1007,6 +1641,11 @@ async def generate_plan(session: LabSession, text: str) -> AgentPlanResponse:
         provider_tag=provider_tag,
         calls_left=new_calls_left,
     )
+
+    if len(_agent_plan_cache) > 200:
+        stale_keys = [k for k, (ts, _) in _agent_plan_cache.items() if now - ts > 120.0]
+        for k in stale_keys:
+            _agent_plan_cache.pop(k, None)
 
     _agent_plan_cache[cache_key] = (now, response)
     return response

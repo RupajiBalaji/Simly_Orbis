@@ -26,11 +26,14 @@ from app.config import settings
 from app.core.registry import list_modules, register
 from app.db import STORAGE_MODE, close_db, init_db
 import app.db as _db
+from app.modules.chem_buffer import ChemBufferModule
+from app.modules.chem_kinetics import ChemKineticsModule
 from app.modules.chem_titration import ChemTitrationModule
 from app.modules.pharma_pk import PharmaPKModule
 from app.modules.pharma_trial import PharmaTrialModule
-from app.routes import drugs, lab, levels, modules, runs, scores, simulate, trial, tutor, validation
-from app.security import rate_limiter, validate_startup_config
+from app.modules.pharma_trial_v2 import PharmaTrialV2Module
+from app.routes import calibrate, drugs, lab, levels, modules, runs, scores, simulate, specs, trial, tutor, validation
+from app.security import rate_limiter, resolve_client_ip, validate_startup_config
 
 logging.basicConfig(
     level=logging.INFO,
@@ -57,6 +60,7 @@ async def lifespan(app: FastAPI):  # noqa: ANN001
     register(PharmaPKModule())
     register(ChemTitrationModule())
     register(PharmaTrialModule())
+    register(PharmaTrialV2Module())
     log.info("Storage mode: %s | App Version: %s", STORAGE_MODE, settings.app_version)
     yield
     await close_db()
@@ -65,10 +69,19 @@ async def lifespan(app: FastAPI):  # noqa: ANN001
 # ---------------------------------------------------------------------------
 # Application
 # ---------------------------------------------------------------------------
+is_production = (
+    getattr(settings, "environment", "development").lower() in ("production", "prod")
+    or os.environ.get("ENVIRONMENT", "").lower() in ("production", "prod")
+    or os.environ.get("RENDER", "").lower() == "true"
+)
+
 app = FastAPI(
     title="Simly Orbis",
     version=settings.app_version,
     lifespan=lifespan,
+    docs_url=None if is_production else "/docs",
+    redoc_url=None if is_production else "/redoc",
+    openapi_url=None if is_production else "/openapi.json",
 )
 
 
@@ -90,37 +103,29 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         request.state.request_id = request_id
         t_start = time.perf_counter()
 
-        client_ip = None
-        forwarded_for = request.headers.get("x-forwarded-for")
-        is_test_runner = (
-            request.url.netloc == "test"
-            or request.headers.get("host") == "test"
-        )
-
-        trust_proxy = (
-            getattr(settings, "trust_proxy", False)
-            or os.environ.get("TRUST_PROXY", "").strip().lower() in ("true", "1", "yes")
-        )
-
-        if trust_proxy and forwarded_for:
-            # Behind trusted proxy (e.g. Render): use the LAST hop added by proxy
-            client_ip = forwarded_for.split(",")[-1].strip()
-        elif not is_test_runner and request.client:
-            client_ip = request.client.host
-        elif not is_test_runner:
-            client_ip = "127.0.0.1"
+        client_ip = resolve_client_ip(request)
 
         path = request.url.path
 
-        # 1. Payload size check on POST / PUT / PATCH API endpoints (max 20 KB = 20,480 bytes)
+        # 1. Payload size check on POST / PUT / PATCH API endpoints (max 20 KB standard API, 512 KB /api/specs, 5 MB /api/pharma/calibrate)
         if request.method in ("POST", "PUT", "PATCH") and path.startswith("/api"):
+            if path.startswith("/api/pharma/calibrate"):
+                max_limit = 5 * 1024 * 1024
+                msg = "Payload exceeds maximum limit of 5 MB."
+            elif path.startswith("/api/specs"):
+                max_limit = 512 * 1024
+                msg = "Payload exceeds maximum limit of 512KB"
+            else:
+                max_limit = 20480
+                msg = "Request payload too large (max 20 KB)."
+
             content_length = request.headers.get("content-length")
             if content_length:
                 try:
-                    if int(content_length) > 20480:
+                    if int(content_length) > max_limit:
                         return JSONResponse(
                             status_code=413,
-                            content={"detail": "Request payload too large (max 20 KB)."},
+                            content={"detail": msg},
                         )
                 except ValueError:
                     pass
@@ -128,7 +133,7 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         # 2. Rate limiting check on /api/ endpoints (when client_ip is resolved)
         if client_ip and path.startswith("/api"):
             category = "general"
-            if "/mentor" in path or path.endswith("/tutor"):
+            if "/mentor" in path or path.endswith("/tutor") or "/agent/plan" in path:
                 category = "ai"
             elif path == "/api/lab/sessions" and request.method == "POST":
                 category = "session_create"
@@ -153,6 +158,7 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(self), geolocation=()"
 
         # CSP Policy: Tightened with connect-src 'self' only (wildcard removed).
         # 'unsafe-inline' is retained in script-src/style-src for <script type="importmap"> and dynamic HUD DOM styles.
@@ -233,6 +239,21 @@ async def health() -> dict:
     lab_reports_count = await db["lab_reports"].count_documents({})
     registered_module_ids = [m.id for m in list_modules()]
 
+    git_sha = (
+        os.environ.get("GIT_SHA", "").strip()
+        or os.environ.get("RENDER_GIT_COMMIT", "").strip()
+        or (settings.git_sha.strip() if settings.git_sha else "")
+        or None
+    )
+
+    ai_status = {
+        "enabled": bool(settings.ai_enabled),
+        "has_api_key": bool(settings.gemini_api_key.strip()),
+        "model": settings.gemini_model,
+        "daily_cap": settings.mentor_daily_cap,
+        "active_mode": "gemini" if (settings.ai_enabled and bool(settings.gemini_api_key.strip())) else "rule_based_fallback",
+    }
+
     return {
         "status": "ok",
         "storage_mode": _db.STORAGE_MODE,
@@ -246,7 +267,8 @@ async def health() -> dict:
         "modules": registered_module_ids,
         "app_version": settings.app_version,
         "version": settings.app_version,
-        "git_sha": settings.git_sha or None,
+        "git_sha": git_sha,
+        "ai_status": ai_status,
     }
 
 
@@ -261,11 +283,17 @@ app.include_router(simulate.router)
 app.include_router(scores.router)
 app.include_router(tutor.router)
 app.include_router(lab.router)
+app.include_router(specs.router)
 app.include_router(trial.router)
+app.include_router(calibrate.router)
 app.include_router(validation.router)
 
 
 # ---------------------------------------------------------------------------
-# Static files
+# Static files & Documentation
 # ---------------------------------------------------------------------------
+DOCS_DIR = Path(__file__).resolve().parent.parent.parent / "docs"
+if (DOCS_DIR / "model_cards").exists():
+    app.mount("/docs/model_cards", StaticFiles(directory=DOCS_DIR / "model_cards"), name="model_cards_docs")
+
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

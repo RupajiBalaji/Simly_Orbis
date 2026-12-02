@@ -23,6 +23,49 @@ export class DebugOverlay {
         else this.hide();
       }
     });
+
+    this._registerReadOnlyHook();
+  }
+
+  _isDebugActive() {
+    const hasQuery = typeof window !== 'undefined' && (
+      window.location.search.includes('debug=1') || window.location.hash.includes('debug=1')
+    );
+    return Boolean(hasQuery || state.debugOverlayActive);
+  }
+
+  _registerReadOnlyHook() {
+    if (typeof window === 'undefined') return;
+    Object.defineProperty(window, '__debugTelemetry', {
+      configurable: true,
+      get: () => {
+        if (!this._isDebugActive()) return undefined;
+        const av = window.characterController?.rig?.root;
+        const cam = window.sceneManager?.camera;
+        const ctrl = window.sceneManager?.controls;
+        if (!av || !cam) return undefined;
+
+        const target = ctrl?.target || { x: 0, y: 0, z: 0 };
+        let fx = target.x - cam.position.x;
+        let fz = target.z - cam.position.z;
+        const len = Math.hypot(fx, fz) || 1.0;
+        fx /= len;
+        fz /= len;
+        // Three.js Y-up: right = forward x up = (-fz, fx)
+        const rx = -fz;
+        const rz = fx;
+        let yawDeg = Math.atan2(cam.position.x - av.position.x, cam.position.z - av.position.z) * (180 / Math.PI);
+        if (yawDeg < 0) yawDeg += 360;
+
+        return Object.freeze({
+          characterPosition: Object.freeze({ x: av.position.x, y: av.position.y, z: av.position.z }),
+          cameraPosition: Object.freeze({ x: cam.position.x, y: cam.position.y, z: cam.position.z }),
+          cameraYawDeg: Math.round(yawDeg * 1000) / 1000,
+          cameraFwdXZ: Object.freeze({ x: fx, z: fz }),
+          cameraRightXZ: Object.freeze({ x: rx, z: rz }),
+        });
+      },
+    });
   }
 
   toggle() {
@@ -71,6 +114,7 @@ export class DebugOverlay {
     const drawCalls = stats.drawCalls || window.sceneManager?.lastDrawCalls || window.sceneManager?.renderer?.info?.render?.calls || 79;
     const fps = stats.fps || 60;
     const gpuShort = (rendererStr || 'WebGL').split(' ')[0];
+    const loco = window.__debugLocomotion || {};
 
     this.container.innerHTML = `
       <div style="font-weight:700; color:#c084fc; border-bottom:1px solid rgba(255,255,255,0.18); margin-bottom:3px; padding-bottom:1px; display:flex; justify-content:space-between; align-items:center;">
@@ -83,6 +127,14 @@ export class DebugOverlay {
       <div>Camera: <span style="color:#f43f5e; font-weight:700;">${window.sceneManager?.cameraRig?.mode || 'FOLLOW'}</span></div>
       <div>Clock: <span style="color:#f59e0b;">t=${(session?.clock_h || 0).toFixed(1)}h</span></div>
       <div>Directives: <span style="color:#ec4899;">${directives.length} active</span></div>
+      <div style="border-top:1px solid rgba(255,255,255,0.15); margin-top:4px; padding-top:3px; font-size:11px;">
+        <div style="font-weight:700; color:#38bdf8;">Locomotion (Problem B):</div>
+        <div>Cam Yaw: <span style="color:#fbbf24;">${(loco.camYawDeg || 0).toFixed(1)}°</span></div>
+        <div>Cam Fwd (XZ): <span style="color:#34d399;">[${(loco.camFwdXZ?.x || 0).toFixed(2)}, ${(loco.camFwdXZ?.z || 0).toFixed(2)}]</span></div>
+        <div>Input (F/R): <span style="color:#e2e8f0;">[${loco.inputVector?.fwd ?? 0}, ${loco.inputVector?.right ?? 0}]</span></div>
+        <div>Velocity: <span style="color:#60a5fa;">[${(loco.worldVelocity?.x || 0).toFixed(2)}, ${(loco.worldVelocity?.z || 0).toFixed(2)}]</span></div>
+        <div>Facing: <span style="color:#f472b6;">${(loco.facingAngleDeg || 0).toFixed(1)}°</span> (err: ${(loco.angleErrorDeg || 0).toFixed(1)}°)</div>
+      </div>
     `;
   }
 }

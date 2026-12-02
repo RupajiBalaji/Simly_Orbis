@@ -12,10 +12,12 @@ class Settings(BaseSettings):
     # RC1 Hardening & Cost Protection
     mentor_daily_cap: int = 300
     ai_enabled: bool = True
-    allowed_origins: str = "*"
+    allowed_origins: str = "http://localhost:8000,http://127.0.0.1:8000"
     trust_proxy: bool = False
     git_sha: str = ""
-    app_version: str = "0.3.0-dev"
+    app_version: str = "0.9.0-dev"
+    environment: str = "development"
+    spec_runtime: bool = False
 
     model_config = SettingsConfigDict(
         env_file=("backend/.env", ".env"),

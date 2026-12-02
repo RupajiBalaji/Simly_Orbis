@@ -44,6 +44,21 @@ This guide provides timed presentation scripts for live hackathon demos and ligh
 
 ---
 
+### Minute 4 (Optional Deep Dive): Stage 3 "Dose Response Lab" Walkthrough
+- **Visual**: Navigate to **Dose Response Lab** (`dose_lab`) from the district lobby.
+- **Spoken**:
+  > *"Beyond one-compartment oral absorption, drug developers must grapple with multi-compartment tissue distribution and patient variability. In our new Dose Response Lab, students explore multi-dose IV and oral regimens with real-time pharmacodynamic response curves."*
+- **Action**:
+  1. Select **Alex (Standard Adult)**, choose **Theophylline**, and run standard oral titration ($300\text{ mg}$ q12h).
+  2. Point to the HUD badges displaying simulated $C_{\max}$, $T_{\max}$, and $\text{AUC}$.
+  3. Switch to **Vancomycin (2-compartment IV infusion)**:
+  > *"Notice the biexponential curve: rapid initial tissue distribution ($\alpha$) followed by slow terminal elimination ($\beta$)."*
+  4. Pin the baseline with **Compare Regimens**, switch to **Gentamicin** in a renal impairment patient ($CrCl = 30\text{ mL/min}$):
+  > *"Watch how renal dysfunction causes steep drug accumulation across successive doses, pushing concentrations past the toxicity threshold."*
+  5. Demonstrate **Rule D8 Consequence**: Administer a toxic dose ($1600\text{ mg}$) and watch the 3D scene alarm and monitor alert immediately.
+
+---
+
 ## 60-Second Lightning Talk Version
 
 - **0:00 – 0:15**: *"Simly Orbis transforms medical and chemical education from static textbook curves into an interactive 3D laboratory game running at 60 FPS in any browser."* (Click PK Ward, perform Weigh).
@@ -74,12 +89,12 @@ This guide provides timed presentation scripts for live hackathon demos and ligh
 ### Minute 4: Space District – Launch & Orbit Bench
 - **Visual**: From the lobby, click the newly unlocked **Space District: Orbital Mechanics**.
 - **Spoken**:
-  > *"Beyond medicine and chemistry, Simly Orbis now explores aerospace engineering. Here on Pad 39A, students stage multi-stage rockets and execute orbital insertions governed by Tsiolkovsky $\Delta v$ and Keplerian orbital mechanics."*
+  > *"Beyond medicine and chemistry, Simly Orbis now explores aerospace engineering. Here on Launch Pad A, students stage multi-stage rockets and execute orbital insertions governed by Tsiolkovsky $\Delta v$ and Keplerian orbital mechanics."*
 - **Action**:
   1. Select **Orbis-1** launch vehicle and declare a 500 kg payload.
   2. Ask Dr. Orbis: *"Can I launch now?"* Show Dr. Orbis enforcing range safety holds: *"Range safety criteria not satisfied: Preflight checklist not completed; Range clearance not granted."*
   3. Run the **Preflight Checklist** and obtain **Range Safety Clearance**.
   4. Ask Dr. Orbis again: *"All preflight go/no-go checks are green! Flight computer and range safety are GO for launch."*
-  5. Click **Launch**: watch the procedural smoke and engine flame plumes ignite, stage separation occur, and the camera glide seamlessly from Pad 39A into Orbit View.
+  5. Click **Launch**: watch the procedural smoke and engine flame plumes ignite, stage separation occur, and the camera glide seamlessly from Launch Pad A into Orbit View.
   6. Execute a **Hohmann Transfer Burn** and **Circularize at GEO (35,786 km)**. Point out the glowing Keplerian orbit ellipse and orbital period telemetry.
   7. Click **Mission Debrief**: examine the orbital flight telemetry, specific mechanical energy conservation ($< 10^{-6}$ error), and receive your astronaut flight evaluation grade.

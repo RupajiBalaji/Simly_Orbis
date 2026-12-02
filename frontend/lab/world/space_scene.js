@@ -1,6 +1,6 @@
 /**
  * Simly Orbis 3D Space Scene: Launch & Orbit Bench (frontend/lab/world/space_scene.js)
- * Procedural Launch Pad (Pad 39A), Umbilical Tower, Multi-Stage Rocket,
+ * Procedural Launch Pad (Launch Pad A), Umbilical Tower, Multi-Stage Rocket,
  * Procedural Engine Flame & Exhaust, 3D Earth Globe, Keplerian Orbit Paths,
  * and 5 Failure Mode Visualizations.
  */
@@ -35,6 +35,20 @@ export class SpaceScene {
     this.earthMesh = null;
     this.orbitLineMesh = null;
     this.satelliteMesh = null;
+    this.starfield = null;
+
+    // Performance & Tiered Particle Budgets
+    this.qualityTier = 'medium'; // 'low' | 'medium' | 'high'
+    this.particleBudgets = {
+      low: 0,
+      medium: 120,
+      high: 350,
+    };
+    this.starBudgets = {
+      low: 200,
+      medium: 800,
+      high: 2000,
+    };
 
     // State & telemetry
     this.telemetry = {
@@ -56,22 +70,33 @@ export class SpaceScene {
     this.flightState = 'prelaunch'; // 'prelaunch' | 'ascent' | 'orbit' | 'suborbital' | 'failed'
     this.flightTime = 0.0;
 
-    // View Presets
+    // View Presets (Pad, Orbit, Polar, Equatorial)
     this.viewPresets = {
       pad: {
-        pos: new THREE.Vector3(12.0, 7.5, 16.0),
-        target: new THREE.Vector3(0.0, 5.0, 0.0),
-        fov: 50,
+        pos: new THREE.Vector3(18.5, 11.0, 26.0),
+        target: new THREE.Vector3(-0.5, 6.0, 0.0),
+        fov: 55,
       },
       orbit: {
         pos: new THREE.Vector3(0.0, 45.0, 110.0),
         target: new THREE.Vector3(0.0, 0.0, 0.0),
         fov: 55,
       },
+      polar: {
+        pos: new THREE.Vector3(0.0, 120.0, 0.1),
+        target: new THREE.Vector3(0.0, 0.0, 0.0),
+        fov: 50,
+      },
+      equatorial: {
+        pos: new THREE.Vector3(120.0, 0.0, 0.0),
+        target: new THREE.Vector3(0.0, 0.0, 0.0),
+        fov: 50,
+      },
     };
   }
 
   init() {
+    this.buildLighting();
     this.buildStarfield();
     this.buildLaunchPad();
     this.buildRocketModel();
@@ -80,20 +105,225 @@ export class SpaceScene {
     this.group.visible = false;
   }
 
+  buildLighting() {
+    // Space Scene Sun & Diffuse Lighting (PBR lighting required when roomGroup is hidden)
+    const sunLight = new THREE.DirectionalLight(0xffffff, 2.5);
+    sunLight.position.set(30, 50, 40);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 1024;
+    sunLight.shadow.mapSize.height = 1024;
+    sunLight.shadow.camera.near = 1.0;
+    sunLight.shadow.camera.far = 200;
+    sunLight.shadow.camera.left = -30;
+    sunLight.shadow.camera.right = 30;
+    sunLight.shadow.camera.top = 30;
+    sunLight.shadow.camera.bottom = -30;
+    this.group.add(sunLight);
+
+    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x0f172a, 1.4);
+    hemiLight.position.set(0, 50, 0);
+    this.group.add(hemiLight);
+
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+    this.group.add(ambientLight);
+  }
+
   activate() {
     this.active = true;
     this.group.visible = true;
+    this.renderedFrames = 0;
+
+    // Deep space background and disable indoor lab fog so pad/rocket/orbit are crisp
+    if (this.parentScene) {
+      this._prevBackground = this.parentScene.background;
+      this._prevFog = this.parentScene.fog;
+      this.parentScene.background = new THREE.Color(0x050b1a);
+      this.parentScene.fog = null;
+    }
+
+    if (this.controls) {
+      this._prevMaxDistance = this.controls.maxDistance;
+      this.controls.maxDistance = 220.0;
+    }
+
+    // Show loading indicator until initial 3D frames render
+    const loadingEl = document.getElementById('space-scene-loading');
+    if (loadingEl) loadingEl.classList.remove('hidden');
+
+    // Show rocket button in HUD top-left
+    const rocketBtn = document.getElementById('btn-toggle-rocket-drawer');
+    if (rocketBtn) {
+      rocketBtn.classList.remove('hidden');
+      rocketBtn.onclick = () => this.toggleTelemetryDrawer();
+    }
+    // Show space views in menu drawer
+    const spaceMenuSec = document.getElementById('menu-section-space-views');
+    if (spaceMenuSec) spaceMenuSec.classList.remove('hidden');
+
+    // Keep telemetry drawer collapsed by default, but restore persisted state if set
+    let savedState = false;
+    try {
+      savedState = localStorage.getItem('simly_rocket_drawer_open') === 'true';
+    } catch (e) {}
+
     if (this.hudElement) {
-      this.hudElement.style.display = 'flex';
+      this.toggleTelemetryDrawer(savedState);
     }
     this.setViewMode('pad', true);
+    this.wireMenuAndTaskCardControls();
+    this.updateViewButtonLabel();
   }
 
   deactivate() {
     this.active = false;
     this.group.visible = false;
+    if (this.controls && this._prevMaxDistance !== undefined) {
+      this.controls.maxDistance = this._prevMaxDistance;
+    }
+    if (this.parentScene) {
+      if (this._prevBackground !== undefined) this.parentScene.background = this._prevBackground;
+      if (this._prevFog !== undefined) this.parentScene.fog = this._prevFog;
+    }
+    const loadingEl = document.getElementById('space-scene-loading');
+    if (loadingEl) loadingEl.classList.add('hidden');
+    const rocketBtn = document.getElementById('btn-toggle-rocket-drawer');
+    if (rocketBtn) {
+      rocketBtn.classList.add('hidden');
+    }
+    const spaceMenuSec = document.getElementById('menu-section-space-views');
+    if (spaceMenuSec) spaceMenuSec.classList.add('hidden');
+
     if (this.hudElement) {
       this.hudElement.style.display = 'none';
+      this.hudElement.classList.add('hidden');
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Performance & Quality Tier Management (P5-T4)
+  // ---------------------------------------------------------------------------
+
+  setQuality(mode) {
+    this.qualityTier = mode;
+    const isLow = mode === 'low';
+    const isHigh = mode === 'high';
+
+    // Particle budget enforcement
+    const budget = this.particleBudgets[mode] ?? 120;
+    if (isLow) {
+      // Discard active smoke particles in low mode to release memory & GPU fill rate
+      for (const p of this.smokeParticles) {
+        if (p.mesh && p.mesh.parent) {
+          p.mesh.parent.remove(p.mesh);
+          p.mesh.geometry?.dispose?.();
+          p.mesh.material?.dispose?.();
+        }
+      }
+      this.smokeParticles = [];
+    }
+
+    // Toggle shadow casting and detail on pad, rocket and earth
+    this.group.traverse((obj) => {
+      if (obj.isMesh) {
+        obj.castShadow = !isLow;
+        obj.receiveShadow = !isLow;
+        if (obj.material) {
+          obj.material.needsUpdate = true;
+        }
+      }
+    });
+  }
+
+  spawnExhaustParticle() {
+    if (this.qualityTier === 'low') return;
+    const maxParticles = this.particleBudgets[this.qualityTier] || 120;
+    if (this.smokeParticles.length >= maxParticles) {
+      const oldest = this.smokeParticles.shift();
+      if (oldest?.mesh?.parent) {
+        oldest.mesh.parent.remove(oldest.mesh);
+        oldest.mesh.geometry?.dispose?.();
+        oldest.mesh.material?.dispose?.();
+      }
+    }
+
+    const size = 0.2 + Math.random() * 0.2;
+    const geo = new THREE.SphereGeometry(size, 5, 5);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x94a3b8,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+
+    const worldPos = new THREE.Vector3();
+    if (this.flameMesh) {
+      this.flameMesh.getWorldPosition(worldPos);
+    } else {
+      worldPos.set(0, 0, 0);
+    }
+
+    mesh.position.set(
+      worldPos.x + (Math.random() - 0.5) * 0.35,
+      worldPos.y - 0.6 + (Math.random() - 0.5) * 0.2,
+      worldPos.z + (Math.random() - 0.5) * 0.35
+    );
+
+    this.group.add(mesh);
+    this.smokeParticles.push({
+      mesh,
+      life: 0.0,
+      maxLife: 1.0 + Math.random() * 0.5,
+      vx: (Math.random() - 0.5) * 0.8,
+      vy: -1.2 - Math.random() * 0.8,
+      vz: (Math.random() - 0.5) * 0.8,
+      growth: 1.6 + Math.random() * 0.8,
+    });
+  }
+
+  updateParticles(dt) {
+    if (this.qualityTier === 'low') {
+      if (this.smokeParticles.length > 0) {
+        for (const p of this.smokeParticles) {
+          if (p.mesh?.parent) {
+            p.mesh.parent.remove(p.mesh);
+            p.mesh.geometry?.dispose?.();
+            p.mesh.material?.dispose?.();
+          }
+        }
+        this.smokeParticles = [];
+      }
+      return;
+    }
+
+    // Spawn smoke particles when engine flame is active
+    if (this.flameMesh && this.flameMesh.material.opacity > 0.1) {
+      const spawnCount = this.qualityTier === 'high' ? 2 : 1;
+      for (let i = 0; i < spawnCount; i++) {
+        this.spawnExhaustParticle();
+      }
+    }
+
+    // Update active smoke particles
+    for (let i = this.smokeParticles.length - 1; i >= 0; i--) {
+      const p = this.smokeParticles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        if (p.mesh?.parent) {
+          p.mesh.parent.remove(p.mesh);
+          p.mesh.geometry?.dispose?.();
+          p.mesh.material?.dispose?.();
+        }
+        this.smokeParticles.splice(i, 1);
+        continue;
+      }
+      const progress = p.life / p.maxLife;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      const s = 1.0 + progress * p.growth;
+      p.mesh.scale.set(s, s, s);
+      p.mesh.material.opacity = (1.0 - progress) * 0.5;
     }
   }
 
@@ -102,7 +332,7 @@ export class SpaceScene {
   // ---------------------------------------------------------------------------
 
   buildStarfield() {
-    const starCount = 800;
+    const starCount = this.starBudgets[this.qualityTier] || 800;
     const geometry = new THREE.BufferGeometry();
     const positions = new Float32Array(starCount * 3);
     const colors = new Float32Array(starCount * 3);
@@ -134,8 +364,8 @@ export class SpaceScene {
       opacity: 0.85,
     });
 
-    const starfield = new THREE.Points(geometry, starMaterial);
-    this.group.add(starfield);
+    this.starfield = new THREE.Points(geometry, starMaterial);
+    this.group.add(this.starfield);
   }
 
   buildLaunchPad() {
@@ -239,8 +469,167 @@ export class SpaceScene {
       this.padGroup.add(clamp);
     }
 
+    // --- Space District Facility Apparatuses ---
+
+    // 1. Cryogenic Propellant Tanks Farm (propellant_tanks / nominal_fuel)
+    const tanksGroup = new THREE.Group();
+    tanksGroup.name = 'propellant_tanks_group';
+    tanksGroup.position.set(7.8, 0, -3.5);
+
+    const bermGeo = new THREE.BoxGeometry(5.0, 0.4, 4.2);
+    const bermMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9 });
+    const bermMesh = new THREE.Mesh(bermGeo, bermMat);
+    bermMesh.position.y = 0.2;
+    tanksGroup.add(bermMesh);
+
+    const loxGeo = new THREE.SphereGeometry(1.4, 16, 16);
+    const loxMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3, metalness: 0.2 });
+    const loxMesh = new THREE.Mesh(loxGeo, loxMat);
+    loxMesh.position.set(-1.0, 1.6, 0);
+    tanksGroup.add(loxMesh);
+
+    const fuelGeo = new THREE.CylinderGeometry(0.85, 0.85, 3.0, 16);
+    const fuelMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4, metalness: 0.3 });
+    const fuelMesh = new THREE.Mesh(fuelGeo, fuelMat);
+    fuelMesh.rotation.z = Math.PI / 2;
+    fuelMesh.position.set(1.1, 1.1, 0);
+    tanksGroup.add(fuelMesh);
+
+    const bandGeo = new THREE.CylinderGeometry(0.87, 0.87, 0.35, 16);
+    const bandMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
+    const bandMesh = new THREE.Mesh(bandGeo, bandMat);
+    bandMesh.rotation.z = Math.PI / 2;
+    bandMesh.position.set(1.1, 1.1, 0);
+    tanksGroup.add(bandMesh);
+
+    const pipeGeo = new THREE.CylinderGeometry(0.08, 0.08, 4.0, 8);
+    const pipeMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8 });
+    const pipeMesh = new THREE.Mesh(pipeGeo, pipeMat);
+    pipeMesh.rotation.z = Math.PI / 2;
+    pipeMesh.position.set(-2.8, 0.6, 0);
+    tanksGroup.add(pipeMesh);
+
+    tanksGroup.userData.targetId = 'propellant_tanks';
+    tanksGroup.userData.title = 'Cryogenic Propellant Tanks';
+    tanksGroup.userData.interactive = true;
+    tanksGroup.userData.stationPos = new THREE.Vector3(5.5, 0.6, -2.5);
+    this.padGroup.add(tanksGroup);
+    this.lookup['propellant_tanks'] = tanksGroup;
+    this.lookup['nominal_fuel'] = tanksGroup;
+
+    // 2. Flight Computer & Avionics Checkout Terminal (flight_computer)
+    const fcGroup = new THREE.Group();
+    fcGroup.name = 'flight_computer_group';
+    fcGroup.position.set(-4.6, 1.2, 2.2);
+
+    const rackGeo = new THREE.BoxGeometry(0.7, 1.3, 0.5);
+    const rackMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5, metalness: 0.7 });
+    const rackMesh = new THREE.Mesh(rackGeo, rackMat);
+    rackMesh.position.y = 0.65;
+    fcGroup.add(rackMesh);
+
+    const screenGeo = new THREE.PlaneGeometry(0.5, 0.4);
+    const screenMat = new THREE.MeshBasicMaterial({ color: 0x0284c7 });
+    const screenMesh = new THREE.Mesh(screenGeo, screenMat);
+    screenMesh.position.set(0, 0.9, 0.26);
+    fcGroup.add(screenMesh);
+
+    const ledGeo = new THREE.SphereGeometry(0.05, 8, 8);
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+    const ledMesh = new THREE.Mesh(ledGeo, ledMat);
+    ledMesh.position.set(0.2, 1.15, 0.26);
+    fcGroup.add(ledMesh);
+
+    fcGroup.userData.targetId = 'flight_computer';
+    fcGroup.userData.title = 'Flight Computer';
+    fcGroup.userData.interactive = true;
+    fcGroup.userData.stationPos = new THREE.Vector3(-3.6, 0.6, 2.4);
+    this.padGroup.add(fcGroup);
+    this.lookup['flight_computer'] = fcGroup;
+
+    // 3. Range Safety Control Station (range_control)
+    const rangeGroup = new THREE.Group();
+    rangeGroup.name = 'range_control_group';
+    rangeGroup.position.set(-9.2, 0, 5.2);
+
+    const bldgGeo = new THREE.BoxGeometry(3.0, 1.8, 2.4);
+    const bldgMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7, metalness: 0.2 });
+    const bldgMesh = new THREE.Mesh(bldgGeo, bldgMat);
+    bldgMesh.position.y = 0.9;
+    rangeGroup.add(bldgMesh);
+
+    const winGeo = new THREE.BoxGeometry(2.0, 0.45, 0.1);
+    const winMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const winMesh = new THREE.Mesh(winGeo, winMat);
+    winMesh.position.set(0, 1.2, 1.21);
+    rangeGroup.add(winMesh);
+
+    const radarMastGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.9, 8);
+    const radarMastMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8 });
+    const radarMast = new THREE.Mesh(radarMastGeo, radarMastMat);
+    radarMast.position.set(0, 2.25, 0);
+    rangeGroup.add(radarMast);
+
+    const radarBarGeo = new THREE.BoxGeometry(1.2, 0.15, 0.08);
+    const radarBarMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0 });
+    const radarBar = new THREE.Mesh(radarBarGeo, radarBarMat);
+    radarBar.position.set(0, 2.7, 0);
+    rangeGroup.add(radarBar);
+
+    const rangeLightGeo = new THREE.SphereGeometry(0.12, 8, 8);
+    const rangeLightMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+    const rangeLight = new THREE.Mesh(rangeLightGeo, rangeLightMat);
+    rangeLight.position.set(0.8, 2.0, 0.8);
+    rangeGroup.add(rangeLight);
+
+    rangeGroup.userData.targetId = 'range_control';
+    rangeGroup.userData.title = 'Range Safety Control';
+    rangeGroup.userData.interactive = true;
+    rangeGroup.userData.stationPos = new THREE.Vector3(-7.2, 0.6, 4.5);
+    this.padGroup.add(rangeGroup);
+    this.lookup['range_control'] = rangeGroup;
+
+    // 4. Tracking Station & Telemetry Dish (tracking_station)
+    const trackingGroup = new THREE.Group();
+    trackingGroup.name = 'tracking_station_group';
+    trackingGroup.position.set(10.2, 0, 4.8);
+
+    const pedGeo = new THREE.CylinderGeometry(0.5, 0.8, 1.4, 12);
+    const pedMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6 });
+    const pedMesh = new THREE.Mesh(pedGeo, pedMat);
+    pedMesh.position.y = 0.7;
+    trackingGroup.add(pedMesh);
+
+    const dishGeo = new THREE.CylinderGeometry(1.6, 0.15, 0.6, 16, 1, true);
+    const dishMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.25,
+      metalness: 0.4,
+      side: THREE.DoubleSide,
+    });
+    const dishMesh = new THREE.Mesh(dishGeo, dishMat);
+    dishMesh.rotation.x = -Math.PI / 3;
+    dishMesh.position.set(0, 1.8, 0);
+    trackingGroup.add(dishMesh);
+
+    const hornGeo = new THREE.CylinderGeometry(0.04, 0.08, 0.7, 8);
+    const hornMat = new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.8 });
+    const hornMesh = new THREE.Mesh(hornGeo, hornMat);
+    hornMesh.rotation.x = -Math.PI / 3;
+    hornMesh.position.set(0, 2.05, 0.4);
+    trackingGroup.add(hornMesh);
+
+    trackingGroup.userData.targetId = 'tracking_station';
+    trackingGroup.userData.title = 'Tracking Station';
+    trackingGroup.userData.interactive = true;
+    trackingGroup.userData.stationPos = new THREE.Vector3(8.5, 0.6, 3.8);
+    this.padGroup.add(trackingGroup);
+    this.lookup['tracking_station'] = trackingGroup;
+
     // Registration for raycasting & directives
     this.padGroup.userData.targetId = 'launch_pad';
+    this.padGroup.userData.title = 'Launch Pad';
+    this.padGroup.userData.stationPos = new THREE.Vector3(0, 0, 4.0);
     this.lookup['launch_pad'] = this.padGroup;
     this.lookup['pad_39a'] = this.padGroup;
     this.group.add(this.padGroup);
@@ -395,6 +784,9 @@ export class SpaceScene {
 
     // Register lookup
     this.rocketGroup.userData.targetId = 'rocket';
+    this.rocketGroup.userData.title = 'Orbital Launch Vehicle';
+    this.rocketGroup.userData.interactive = true;
+    this.rocketGroup.userData.stationPos = new THREE.Vector3(0, 0, 3.5);
     this.lookup['rocket'] = this.rocketGroup;
     this.group.add(this.rocketGroup);
   }
@@ -516,6 +908,9 @@ export class SpaceScene {
     this.currentViewMode = mode;
     const targetPreset = this.viewPresets[mode];
     if (!targetPreset) return;
+    if (this.controls) {
+      this.controls.maxDistance = 220.0;
+    }
 
     if (instant) {
       this.camera.position.copy(targetPreset.pos);
@@ -566,7 +961,7 @@ export class SpaceScene {
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Space HUD Overlay
+  // 5. Space HUD Overlay (Collapsible Telemetry Drawer)
   // ---------------------------------------------------------------------------
 
   buildHUD() {
@@ -574,16 +969,26 @@ export class SpaceScene {
     if (!container) {
       container = document.createElement('div');
       container.id = 'space-hud-container';
+      container.className = 'space-telemetry-drawer hidden';
+      container.setAttribute('role', 'region');
+      container.setAttribute('aria-label', 'Launch Bench Telemetry and Sliders Drawer');
       container.style.cssText = `
         position: absolute;
-        top: 60px;
-        left: 20px;
-        right: 20px;
+        top: 70px;
+        left: 16px;
+        width: 320px;
+        max-height: calc(100vh - 140px);
+        overflow-y: auto;
         display: none;
-        justify-content: space-between;
-        align-items: flex-start;
-        pointer-events: none;
-        z-index: 50;
+        flex-direction: column;
+        gap: 8px;
+        background: rgba(15, 23, 42, 0.95);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        border-radius: 8px;
+        padding: 12px 14px;
+        box-shadow: 0 8px 32px rgba(0,0,0,0.6);
+        z-index: 60;
+        pointer-events: auto;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
       `;
       document.body.appendChild(container);
@@ -592,33 +997,148 @@ export class SpaceScene {
     this.renderHUDContent();
   }
 
+  toggleTelemetryDrawer(forceState = null) {
+    if (!this.hudElement) return;
+    const isCurrentlyOpen = this.hudElement.style.display === 'flex';
+    const shouldOpen = forceState !== null ? forceState : !isCurrentlyOpen;
+    this.hudElement.style.display = shouldOpen ? 'flex' : 'none';
+    if (shouldOpen) {
+      this.hudElement.classList.remove('hidden');
+    } else {
+      this.hudElement.classList.add('hidden');
+    }
+    try {
+      localStorage.setItem('simly_rocket_drawer_open', shouldOpen ? 'true' : 'false');
+    } catch (e) {}
+  }
+
+  wireMenuAndTaskCardControls() {
+    // Space View Presets inside Menu Drawer
+    const btnPad = document.getElementById('btn-view-pad');
+    if (btnPad) {
+      btnPad.onclick = () => {
+        this.setViewMode('pad', false);
+        window.hud?.closeMenuDrawer?.();
+      };
+    }
+    const btnOrbit = document.getElementById('btn-view-orbit');
+    if (btnOrbit) {
+      btnOrbit.onclick = () => {
+        this.setViewMode('orbit', false);
+        window.hud?.closeMenuDrawer?.();
+      };
+    }
+    const btnPolar = document.getElementById('btn-view-polar');
+    if (btnPolar) {
+      btnPolar.onclick = () => {
+        this.setViewMode('polar', false);
+        window.hud?.closeMenuDrawer?.();
+      };
+    }
+    const btnEquat = document.getElementById('btn-view-equatorial');
+    if (btnEquat) {
+      btnEquat.onclick = () => {
+        this.setViewMode('equatorial', false);
+        window.hud?.closeMenuDrawer?.();
+      };
+    }
+
+    // Drawer view preset buttons
+    document.getElementById('btn-view-pad-drawer')?.addEventListener('click', () => this.setViewMode('pad', false));
+    document.getElementById('btn-view-orbit-drawer')?.addEventListener('click', () => this.setViewMode('orbit', false));
+    document.getElementById('btn-view-polar-drawer')?.addEventListener('click', () => this.setViewMode('polar', false));
+    document.getElementById('btn-view-equatorial-drawer')?.addEventListener('click', () => this.setViewMode('equatorial', false));
+
+    const btnToggleMenu = document.getElementById('btn-toggle-space-telemetry-menu');
+    if (btnToggleMenu) {
+      btnToggleMenu.onclick = () => {
+        window.hud?.closeMenuDrawer?.();
+        this.toggleTelemetryDrawer();
+      };
+    }
+
+    // Also inject toggle button into Current Task Card actions or more actions list if available
+    const moreActionsList = document.getElementById('hud-more-actions-list');
+    if (moreActionsList && !document.getElementById('btn-more-space-telemetry')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'btn-more-space-telemetry';
+      btn.className = 'menu-action-btn';
+      btn.textContent = '📊 Launch Telemetry & Sliders';
+      btn.onclick = () => {
+        document.getElementById('hud-more-actions-drawer')?.classList.add('hidden');
+        this.toggleTelemetryDrawer();
+      };
+      moreActionsList.prepend(btn);
+    }
+  }
+
+  getFailureExplanation(failureType) {
+    const t = this.telemetry;
+    switch (failureType) {
+      case 'no_liftoff':
+        return `Engine ignition produced insufficient thrust. Liftoff TWR is ${t.twr.toFixed(2)} ≤ 1.0. Rocket engines could not overcome the gross liftoff weight of the vehicle. Net pad acceleration remained negative.`;
+      case 'suborbital_fall':
+        return `Stage burnout occurred at ${t.velocity_kms.toFixed(2)} km/s, short of the required orbital insertion velocity (9.3 km/s). Available Delta-V was ${t.available_dv.toFixed(0)} m/s (${t.margin_pct.toFixed(1)}% reserve margin). The vehicle reached ${t.apoapsis_km.toFixed(0)} km apogee but lacked horizontal speed and re-entered the atmosphere.`;
+      case 'transfer_failed':
+        return `Hohmann transfer burn was insufficient to achieve target orbital altitude. Target orbit was 35,786 km (GEO), but achieved apogee was ${t.apoapsis_km.toFixed(0)} km and periapsis ${t.periapsis_km.toFixed(0)} km. Propellant was exhausted before circularization.`;
+      case 'orbit_eccentric':
+        return `Orbit insertion achieved excessive eccentricity. Apoapsis (${t.apoapsis_km.toFixed(0)} km) and periapsis (${t.periapsis_km.toFixed(0)} km) deviate beyond the circular tolerance (eccentricity > 0.05).`;
+      default:
+        return `Mission anomaly detected in telemetry. Current status: ${failureType || 'failed'}. Review flight computer checklist and staging parameters.`;
+    }
+  }
+
+  getFailureRemedy(failureType) {
+    switch (failureType) {
+      case 'no_liftoff':
+        return `Remedy: Reduce payload mass or select a rocket with higher first-stage thrust to achieve liftoff TWR > 1.15.`;
+      case 'suborbital_fall':
+        return `Remedy: Increase propellant loading ratio or select an upper stage with higher vacuum ISP to achieve at least 9,300 m/s Delta-V with ≥ 5% reserve.`;
+      case 'transfer_failed':
+        return `Remedy: Fully fuel the high-energy transfer stage and ensure orbital staging order S5 is strictly followed.`;
+      case 'orbit_eccentric':
+        return `Remedy: Execute the circularization burn precisely at the apoapsis node to equalize orbital radius.`;
+      default:
+        return `Remedy: Run preflight diagnostics and adjust stage propellant loading within certified structural bounds.`;
+    }
+  }
+
   renderHUDContent() {
     if (!this.hudElement) return;
 
     const t = this.telemetry;
     const marginClass = t.margin_pct >= 5.0 ? '#10b981' : t.margin_pct >= 0 ? '#f59e0b' : '#ef4444';
     const dvPct = Math.min(100, Math.max(0, (t.available_dv / (t.required_dv * 1.2)) * 100));
+    const isFailed = Boolean(this.activeFailureMode || this.flightState === 'failed');
 
     this.hudElement.innerHTML = `
-      <div style="background: rgba(15, 23, 42, 0.88); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 8px; padding: 12px 16px; min-width: 280px; pointer-events: auto; box-shadow: 0 4px 16px rgba(0,0,0,0.4);">
+      <!-- Drawer Header with Title and Close Button -->
+      <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 6px; margin-bottom: 4px;">
+        <span style="font-weight: 700; color: #38bdf8; font-size: 0.85rem; letter-spacing: 0.05em;">🚀 LAUNCH TELEMETRY &amp; SLIDERS</span>
+        <button id="btn-close-space-drawer" type="button" aria-label="Close Telemetry Drawer" style="background: transparent; border: none; color: #94a3b8; font-size: 1.1rem; cursor: pointer; padding: 2px 6px;">✕</button>
+      </div>
+
+      <!-- Telemetry Card -->
+      <div style="background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 8px; padding: 12px 14px; box-shadow: 0 4px 16px rgba(0,0,0,0.5);">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 4px;">
-          <span style="font-weight: 700; color: #38bdf8; font-size: 0.85rem; letter-spacing: 0.05em;">🚀 LAUNCH BENCH TELEMETRY</span>
+          <span style="font-weight: 700; color: #38bdf8; font-size: 0.82rem; letter-spacing: 0.05em;">FLIGHT TELEMETRY</span>
           <span style="font-size: 0.72rem; padding: 2px 6px; border-radius: 4px; background: ${marginClass}22; color: ${marginClass}; font-weight: 600;">
             STAGE ${t.current_stage}
           </span>
         </div>
         
         <!-- Delta-V Budget Bar -->
-        <div style="margin-bottom: 8px;">
+        <div id="space-deltav-bar-container" style="margin-bottom: 8px;">
           <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: #94a3b8; margin-bottom: 2px;">
             <span>Delta-V Budget</span>
             <span style="font-family: monospace; color: #f8fafc;">${t.available_dv.toFixed(0)} / ${t.required_dv.toFixed(0)} m/s</span>
           </div>
-          <div style="background: rgba(255,255,255,0.1); height: 6px; border-radius: 3px; overflow: hidden;">
-            <div style="background: ${marginClass}; width: ${dvPct}%; height: 100%; transition: width 0.3s ease;"></div>
+          <div style="background: rgba(255,255,255,0.1); height: 8px; border-radius: 4px; overflow: hidden;">
+            <div id="space-deltav-progress" style="background: ${marginClass}; width: ${dvPct}%; height: 100%; transition: width 0.3s ease;"></div>
           </div>
-          <div style="display: flex; justify-content: flex-end; font-size: 0.7rem; color: ${marginClass}; margin-top: 2px;">
-            Margin: ${t.margin_pct >= 0 ? '+' : ''}${t.margin_pct.toFixed(1)}%
+          <div style="display: flex; justify-content: flex-end; font-size: 0.7rem; color: ${marginClass}; margin-top: 2px; font-weight: 600;">
+            Reserve Margin: ${t.margin_pct >= 0 ? '+' : ''}${t.margin_pct.toFixed(1)}%
           </div>
         </div>
 
@@ -643,29 +1163,108 @@ export class SpaceScene {
         </div>
       </div>
 
-      <!-- View Toggle Button -->
-      <div style="pointer-events: auto;">
-        <button id="space-view-toggle-btn" type="button" style="
-          background: rgba(15, 23, 42, 0.9);
-          border: 1px solid rgba(56, 189, 248, 0.4);
-          color: #38bdf8;
-          padding: 8px 14px;
-          border-radius: 6px;
-          font-weight: 600;
-          font-size: 0.8rem;
-          cursor: pointer;
-          box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-          transition: all 0.2s ease;
-        ">
-          🛰️ Switch to Orbit View
-        </button>
+      <!-- Orbit View Controls (Available in Drawer & Menu) -->
+      <div id="space-view-controls" style="background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px; padding: 8px 12px;">
+        <div style="font-size: 0.72rem; font-weight: 700; color: #cbd5e1; margin-bottom: 5px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 2px;">
+          🛰️ CAMERA VIEW PRESETS
+        </div>
+        <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+          <button id="btn-view-pad-drawer" type="button" style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); color: #38bdf8; padding: 3px 6px; font-size: 0.7rem; cursor: pointer; border-radius: 4px;">Pad</button>
+          <button id="btn-view-orbit-drawer" type="button" style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); color: #38bdf8; padding: 3px 6px; font-size: 0.7rem; cursor: pointer; border-radius: 4px;">Orbit</button>
+          <button id="btn-view-polar-drawer" type="button" style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); color: #38bdf8; padding: 3px 6px; font-size: 0.7rem; cursor: pointer; border-radius: 4px;">Polar</button>
+          <button id="btn-view-equatorial-drawer" type="button" style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); color: #38bdf8; padding: 3px 6px; font-size: 0.7rem; cursor: pointer; border-radius: 4px;">Equator</button>
+        </div>
+      </div>
+
+      <!-- Parameter Sliders Card -->
+      <div id="space-sliders-panel" style="background: rgba(15, 23, 42, 0.92); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px; padding: 10px 14px;">
+        <div style="font-size: 0.75rem; font-weight: 700; color: #cbd5e1; margin-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 3px;">
+          ⚙️ PARAMETER BOUNDS &amp; SLIDERS
+        </div>
+        
+        <!-- Altitude Slider -->
+        <div style="margin-bottom: 6px;">
+          <div style="display: flex; justify-content: space-between; font-size: 0.7rem; color: #94a3b8;">
+            <span>Target Altitude</span>
+            <span id="label-target-alt" style="color: #38bdf8; font-family: monospace;">200 km</span>
+          </div>
+          <input type="range" id="slider-target-alt" min="150" max="36000" step="50" value="200" style="width: 100%; accent-color: #38bdf8; height: 4px; cursor: pointer;">
+        </div>
+
+        <!-- Payload Mass Slider -->
+        <div style="margin-bottom: 6px;">
+          <div style="display: flex; justify-content: space-between; font-size: 0.7rem; color: #94a3b8;">
+            <span>Payload Mass</span>
+            <span id="label-payload-mass" style="color: #38bdf8; font-family: monospace;">500 kg</span>
+          </div>
+          <input type="range" id="slider-payload-mass" min="50" max="2000" step="10" value="500" style="width: 100%; accent-color: #38bdf8; height: 4px; cursor: pointer;">
+        </div>
+
+        <!-- Propellant Load Slider -->
+        <div>
+          <div style="display: flex; justify-content: space-between; font-size: 0.7rem; color: #94a3b8;">
+            <span>Propellant Load</span>
+            <span id="label-fuel-ratio" style="color: #38bdf8; font-family: monospace;">100%</span>
+          </div>
+          <input type="range" id="slider-fuel-ratio" min="50" max="100" step="1" value="100" style="width: 100%; accent-color: #38bdf8; height: 4px; cursor: pointer;">
+        </div>
+      </div>
+
+      <!-- 'Why It Failed' Panel (Written from Engine Values) -->
+      <div id="space-failure-panel" style="display: ${isFailed ? 'block' : 'none'}; background: rgba(239, 68, 68, 0.12); border: 1px solid #ef4444; border-radius: 8px; padding: 10px 14px; box-shadow: 0 4px 16px rgba(239, 68, 68, 0.2);">
+        <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+          <span style="font-size: 0.9rem;">⚠️</span>
+          <span style="color: #ef4444; font-weight: 700; font-size: 0.78rem; letter-spacing: 0.04em;">MISSION ANOMALY INVESTIGATION</span>
+        </div>
+        <div id="space-failure-explanation" style="font-size: 0.72rem; color: #f8fafc; line-height: 1.35; margin-bottom: 6px;">
+          ${this.getFailureExplanation(this.activeFailureMode)}
+        </div>
+        <div id="space-failure-remedy" style="font-size: 0.7rem; color: #cbd5e1; border-top: 1px solid rgba(239, 68, 68, 0.3); padding-top: 4px;">
+          ${this.getFailureRemedy(this.activeFailureMode)}
+        </div>
       </div>
     `;
 
-    const btn = document.getElementById('space-view-toggle-btn');
-    if (btn) {
-      btn.onclick = () => this.toggleViewMode();
+    // Bind Close Button
+    const btnClose = document.getElementById('btn-close-space-drawer');
+    if (btnClose) {
+      btnClose.onclick = () => this.toggleTelemetryDrawer(false);
+    }
+
+    // Bind Toggle Button
+    const btnToggle = document.getElementById('space-view-toggle-btn');
+    if (btnToggle) {
+      btnToggle.onclick = () => this.toggleViewMode();
       this.updateViewButtonLabel();
+    }
+
+    // Bind Quick View Buttons
+    const btnPad = document.getElementById('btn-view-pad');
+    if (btnPad) btnPad.onclick = () => this.setViewMode('pad', false);
+    const btnOrbit = document.getElementById('btn-view-orbit');
+    if (btnOrbit) btnOrbit.onclick = () => this.setViewMode('orbit', false);
+    const btnPolar = document.getElementById('btn-view-polar');
+    if (btnPolar) btnPolar.onclick = () => this.setViewMode('polar', false);
+    const btnEquat = document.getElementById('btn-view-equatorial');
+    if (btnEquat) btnEquat.onclick = () => this.setViewMode('equatorial', false);
+
+    // Bind Sliders to Labels
+    const slAlt = document.getElementById('slider-target-alt');
+    const lblAlt = document.getElementById('label-target-alt');
+    if (slAlt && lblAlt) {
+      slAlt.oninput = () => { lblAlt.textContent = `${slAlt.value} km`; };
+    }
+
+    const slPayload = document.getElementById('slider-payload-mass');
+    const lblPayload = document.getElementById('label-payload-mass');
+    if (slPayload && lblPayload) {
+      slPayload.oninput = () => { lblPayload.textContent = `${slPayload.value} kg`; };
+    }
+
+    const slFuel = document.getElementById('slider-fuel-ratio');
+    const lblFuel = document.getElementById('label-fuel-ratio');
+    if (slFuel && lblFuel) {
+      slFuel.oninput = () => { lblFuel.textContent = `${slFuel.value}%`; };
     }
   }
 
@@ -773,6 +1372,7 @@ export class SpaceScene {
   handleFailureMode(failureType) {
     this.activeFailureMode = failureType;
     this.flightState = 'failed';
+    this.renderHUDContent();
 
     if (failureType === 'no_liftoff') {
       // Rocket shakes on pad, smoke billows, does not lift off
@@ -820,7 +1420,15 @@ export class SpaceScene {
 
   update(dt) {
     if (!this.active) return;
+    this.renderedFrames = (this.renderedFrames || 0) + 1;
+    if (this.renderedFrames >= 3) {
+      const loadingEl = document.getElementById('space-scene-loading');
+      if (loadingEl && !loadingEl.classList.contains('hidden')) {
+        loadingEl.classList.add('hidden');
+      }
+    }
     this.flightTime += dt;
+    this.updateParticles(dt);
 
     // Red obstruction beacon blink
     if (this.beaconMesh) {
